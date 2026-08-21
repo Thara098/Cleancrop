@@ -12,17 +12,29 @@ const _sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 // ─── 1. CONFIG & HELPERS ──────────────────────────────────────────────────────
 
 const ACCOUNTS = [
-  { username: 'admin',  password: 'cleancops', role: 'manager', name: 'Admin Manager' },
-  { username: 'worker', password: 'cleancops', role: 'field',   name: 'Field Worker' },
+  { username: 'admin',      password: 'cleancops', role: 'manager',    name: 'Admin Manager' },
+  { username: 'worker',     password: 'cleancops', role: 'field',      name: 'Field Worker' },
+  { username: 'supervisor', password: 'cleancops', role: 'supervisor', name: 'Site Supervisor' },
 ];
 
 const NOW   = new Date();
 const GST   = 0.10;
-const SUPER = 0.115; // Australian super rate 2024-25
+const SUPER = 0.12; // Australian super guarantee rate from 1 Jul 2025
 const DAYS  = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MON   = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const COLORS= ['#0d9488','#2563eb','#7c3aed','#db2777','#ea580c','#0891b2','#84cc16','#65a30d'];
 const DAY_LABELS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+
+// Australian national public holidays (VIC-observed) — extend year-by-year as needed
+const PUBLIC_HOLIDAYS_AU = {
+  '2026-01-01':"New Year's Day", '2026-01-26':'Australia Day', '2026-03-09':'Labour Day (VIC)',
+  '2026-04-03':'Good Friday', '2026-04-04':'Easter Saturday', '2026-04-06':'Easter Monday',
+  '2026-04-25':'Anzac Day', '2026-06-08':"King's Birthday (VIC)", '2026-11-03':'Melbourne Cup Day (VIC)',
+  '2026-12-25':'Christmas Day', '2026-12-26':'Boxing Day',
+  '2027-01-01':"New Year's Day", '2027-01-26':'Australia Day', '2027-12-25':'Christmas Day', '2027-12-26':'Boxing Day',
+};
+function publicHolidayName(d){ return PUBLIC_HOLIDAYS_AU[toDateStr(d)] || null; }
+function rateUnitLabel(type){ return {daily:'/day', fixed:' flat', weekly:'/wk', monthly:'/mo'}[type] || '/h'; }
 
 const el = id => document.getElementById(id);
 let _uid = 1000;
@@ -66,6 +78,9 @@ function sbadge(status){
     in_progress:['b-amber','In progress'],
     completed:  ['b-green','Completed'],
     overdue:    ['b-red',  'Overdue'],
+    sick:       ['b-purple','Sick leave'],
+    rdo:        ['b-blue', 'RDO'],
+    public_holiday: ['b-red','Public holiday'],
   };
   const[cls,lbl]=m[status]||['b-slate',status];
   return `<span class="badge ${cls}"><span class="dot"></span>${lbl}</span>`;
@@ -123,7 +138,10 @@ const S = {
   view:      'dashboard',
   role:      'manager',
   fieldEmp:  'e1',
+  supEmp:    '',
   calView:   'regular',
+  calClient: '',
+  adhocView: 'calendar',
   invView:   'company',
   calMonth:  new Date(NOW.getFullYear(), NOW.getMonth(), 1),
   payMonth:  new Date(NOW.getFullYear(), NOW.getMonth(), 1),
@@ -153,6 +171,8 @@ function calEventsForDate(date, calView='all'){
     .filter(s=> calView==='regular' ? s.type==='recurring' :
                 calView==='adhoc'   ? s.type==='oneoff'    : true)
     .filter(s=> s.type==='recurring' ? s.days.includes(dow) : s.date===ds)
+    .filter(s=> !S.calClient || getSite(s.siteId)?.clientId===S.calClient)
+    .filter(s=> S.role!=='supervisor' || getSite(s.siteId)?.supervisor===S.supEmp)
     .map(s=>{
       const job = db.jobs.find(j=>j.shiftId===s.id && j.date===ds);
       return {shift:s, job, date, ds};
@@ -190,10 +210,13 @@ function getOrCreateJob(shiftId, ds){
   return j;
 }
 
-function jobDispStatus(job, shift){
+function jobDispStatus(job, shift, emp){
   if(!job) return 'scheduled';
+  if(job.leaveType==='rdo') return 'rdo';
+  if(job.leaveType==='public_holiday') return 'public_holiday';
   if(job.status==='completed') return 'completed';
   if(job.status==='in_progress') return 'in_progress';
+  if(emp && emp.status==='sick') return 'sick';
   // check overdue
   if(shift){
     const due = new Date(job.date);
@@ -268,6 +291,11 @@ function paintSidebar(auth){
     up.innerHTML=`<select onchange="app.setFieldEmp(this.value)">
         ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.fieldEmp?'selected':''}>${esc(e.name)}${e.status==='sick'?' (sick)':''}</option>`).join('')}
       </select>`;
+  } else if(S.role==='supervisor'){
+    up.style.display='block';
+    up.innerHTML=`<select onchange="app.setSupEmp(this.value)">
+        ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.supEmp?'selected':''}>${esc(e.name)}</option>`).join('')}
+      </select>`;
   } else { up.style.display='none'; }
   // nav items (sidebar)
   const NAV_ICONS = {
@@ -326,7 +354,7 @@ function dashboard(){
     const emp  = getEmployee(shift.assignedTo);
     const site = getSite(shift.siteId);
     if(!emp||!site) return '';
-    const st = jobDispStatus(job, shift);
+    const st = jobDispStatus(job, shift, emp);
     return `<div class="row clk" onclick="app.openEvent('${shift.id}','${toDateStr(NOW)}')">
       ${av(emp.name, emp.color, 'av-sm')}
       <div class="grow">
@@ -390,11 +418,17 @@ function dashboard(){
     </div>
     <div class="card">
       <div class="hd">Subcontractors</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 10px">
+        ${['Sole trader','Company','Partnership'].map(cat=>{
+          const n=db.employees.filter(e=>(e.entity||'Sole trader')===cat).length;
+          return `<span class="badge b-slate">${cat} (ABN/ACN): ${n}</span>`;
+        }).join('')}
+      </div>
       <div class="tbl-wrap"><table>
         <thead><tr><th>Name</th><th>Rate</th><th>Status</th></tr></thead>
         <tbody>${db.employees.map(e=>`<tr class="clk" onclick="app.openEmployee('${e.id}')">
           <td><div style="display:flex;align-items:center;gap:8px">${av(e.name,e.color,'av-sm')}<div><b>${esc(e.name)}</b><div class="s">${esc(e.position)}</div></div></div></td>
-          <td class="num">$${e.payRate}/h</td>
+          <td class="num">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</td>
           <td>${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}</td>
         </tr>`).join('')}</tbody>
       </table></div>
@@ -414,18 +448,20 @@ function calendar(){
     const cd   = addDays(grid,i);
     const other= cd.getMonth()!==m.getMonth();
     const isToday = sameDay(cd,NOW);
+    const ph = publicHolidayName(cd);
     const evts = calEventsForDate(cd, S.calView);
     const chips= evts.slice(0,3).map(({shift,job})=>{
       const emp=getEmployee(shift.assignedTo);
       if(!emp) return '';
-      const st=jobDispStatus(job,shift);
-      const dotColor = st==='completed'?'var(--green)':st==='overdue'?'var(--red)':st==='in_progress'?'var(--amber)':emp.color;
+      const st=jobDispStatus(job,shift,emp);
+      const dotColor = st==='completed'?'var(--green)':st==='overdue'?'var(--red)':st==='in_progress'?'var(--amber)':st==='sick'?'var(--purple)':st==='rdo'?'var(--blue)':st==='public_holiday'?'var(--red)':emp.color;
       return `<div class="cal-chip" title="${esc(shift.name)} · ${esc(emp.name)}"><span class="cd" style="background:${dotColor}"></span><span style="overflow:hidden;text-overflow:ellipsis">${esc(getSite(shift.siteId)?.name||'')} ${fmtT(shift.startTime)}</span></div>`;
     }).join('');
     const more = evts.length>3?`<div class="cal-more">+${evts.length-3} more</div>`:'';
     const dateNumHtml = isToday?`<span class="today-num">${cd.getDate()}</span>`:`<span>${cd.getDate()}</span>`;
-    cells+=`<div class="cal-cell ${other?'other':''} ${isToday?'today':''} ${(!other&&evts.length)?'has':''}" ${(!other&&evts.length)?`onclick="app.openDay(${cd.getFullYear()},${cd.getMonth()},${cd.getDate()})"`:''}>
+    cells+=`<div class="cal-cell ${other?'other':''} ${isToday?'today':''} ${ph?'holiday':''} ${(!other&&evts.length)?'has':''}" ${(!other&&evts.length)?`onclick="app.openDay(${cd.getFullYear()},${cd.getMonth()},${cd.getDate()})"`:''} ${ph?`title="${esc(ph)}"`:''}>
       <div class="cal-date">${dateNumHtml}${evts.length&&!other?`<span class="cnt">${evts.length}</span>`:''}</div>
+      ${ph&&!other?`<div class="holiday-flag">🎌 ${esc(ph)}</div>`:''}
       ${chips}${more}
     </div>`;
   }
@@ -439,6 +475,14 @@ function calendar(){
     ? 'Showing recurring shifts · click any day to open'
     : 'Showing one-off jobs · click any day to open';
 
+  const clientFilter = `
+      <select class="cal-view-sel" onchange="app.setCalClient(this.value)">
+        <option value="">All companies</option>
+        ${db.clients.map(c=>`<option value="${c.id}" ${S.calClient===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
+      </select>`;
+
+  const showTable = S.calView==='adhoc' && S.adhocView==='table';
+
   return `
   <div class="calhead no-print">
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
@@ -447,6 +491,12 @@ function calendar(){
         <option value="regular" ${S.calView==='regular'?'selected':''}>Regular – Recurring Ongoing</option>
         <option value="adhoc"   ${S.calView==='adhoc'  ?'selected':''}>Ad Hoc – One-off Jobs</option>
       </select>
+      ${clientFilter}
+      ${S.calView==='adhoc' ? `
+      <div class="seg no-print">
+        <button class="${S.adhocView==='calendar'?'on':''}" onclick="app.setAdhocView('calendar')">Calendar</button>
+        <button class="${S.adhocView==='table'?'on':''}" onclick="app.setAdhocView('table')">Spreadsheet</button>
+      </div>` : ''}
     </div>
     <div class="spacer"></div>
     <div class="seg no-print">
@@ -458,6 +508,7 @@ function calendar(){
     <button class="btn primary no-print" onclick="app.newShift()">+ Shift</button>
   </div>
   <p class="page-sub">${calSubtitle}</p>
+  ${showTable ? adHocSpreadsheet(m) : `
   <div class="card">
     <div class="bd" style="padding:0">
       <div class="cal">
@@ -466,6 +517,40 @@ function calendar(){
       </div>
       <div style="padding:0 14px 12px"><div class="legend">${legend}</div></div>
     </div>
+  </div>`}`;
+}
+
+/* ── Ad Hoc spreadsheet view ── */
+function adHocSpreadsheet(m){
+  const rows = db.shifts
+    .filter(s=>s.type==='oneoff' && s.status==='active')
+    .filter(s=> !S.calClient || getSite(s.siteId)?.clientId===S.calClient)
+    .filter(s=> s.date && s.date.slice(0,7)===`${m.getFullYear()}-${pad(m.getMonth()+1)}`)
+    .sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+
+  return `
+  <div class="card">
+    <div class="tbl-wrap"><table>
+      <thead><tr>
+        <th>Date</th><th>Job address</th><th>Budget</th><th>Job description</th>
+        <th>Staff</th><th>In / Out</th><th>Rate</th><th>Category</th><th>Worker</th>
+      </tr></thead>
+      <tbody>${rows.length ? rows.map(s=>{
+        const site=getSite(s.siteId), emp=getEmployee(s.assignedTo);
+        const desc=(s.scope||[]).join('; ');
+        return `<tr class="clk" onclick="app.editShift('${s.id}')">
+          <td>${esc(s.date||'—')}</td>
+          <td>${esc(site?.address||'—')}</td>
+          <td class="num">${site?money(site.budget):'—'}</td>
+          <td class="muted">${esc(desc||'—')}</td>
+          <td class="num">${esc(s.staffCount||1)}</td>
+          <td>${fmtT(s.startTime)}–${fmtT(s.endTime)}</td>
+          <td class="num">$${s.chargeRate}${rateUnitLabel(s.chargeRateType)}</td>
+          <td>${esc(s.staffCategory||'—')}</td>
+          <td>${emp?esc(emp.name):'—'}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="9" class="empty">No one-off jobs this month.</td></tr>'}</tbody>
+    </table></div>
   </div>`;
 }
 
@@ -473,7 +558,7 @@ function calendar(){
 function jobs(){
   const f=S.filters;
   let list=[...db.jobs].sort((a,b)=>b.date.localeCompare(a.date));
-  if(f.status) list=list.filter(j=>jobDispStatus(j,getShift(j.shiftId))===f.status);
+  if(f.status) list=list.filter(j=>jobDispStatus(j,getShift(j.shiftId),getEmployee(j.assignedTo))===f.status);
   if(f.site)   list=list.filter(j=>j.siteId===f.site);
   if(f.emp)    list=list.filter(j=>j.assignedTo===f.emp);
   if(f.q){ const q=f.q.toLowerCase(); list=list.filter(j=>{
@@ -488,7 +573,7 @@ function jobs(){
     <input placeholder="🔍 Search…" id="jobs_search" value="${esc(f.q)}" oninput="app.filterQ(this.value)">
     <select onchange="app.filter('status',this.value)">
       <option value="">All statuses</option>
-      ${['scheduled','in_progress','completed','overdue'].map(s=>`<option value="${s}" ${f.status===s?'selected':''}>${s.replace('_',' ')}</option>`).join('')}
+      ${['scheduled','in_progress','completed','overdue','sick','rdo','public_holiday'].map(s=>`<option value="${s}" ${f.status===s?'selected':''}>${s.replace('_',' ')}</option>`).join('')}
     </select>
     <select onchange="app.filter('site',this.value)">
       <option value="">All sites</option>
@@ -505,7 +590,7 @@ function jobs(){
       <tbody>${list.length ? list.map(j=>{
         const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
         if(!sh||!site||!emp) return '';
-        const st=jobDispStatus(j,sh);
+        const st=jobDispStatus(j,sh,emp);
         const done=j.scope.filter(s=>s.done).length;
         return `<tr class="clk" onclick="app.openJob('${j.id}')">
           <td><b>${esc(sh.name)}</b></td>
@@ -600,8 +685,8 @@ function shifts(){
           <td class="muted" style="font-size:12px">${dayNames}</td>
           <td>${fmtT(sh.startTime)}–${fmtT(sh.endTime)} <span class="muted s">${hrs}h</span></td>
           <td>${emp?`<div style="display:flex;align-items:center;gap:6px">${av(emp.name,emp.color,'av-sm')}<span>${esc(emp.name.split(' ')[0])}</span></div>`:'—'}</td>
-          <td class="num">$${sh.chargeRate}/h</td>
-          <td class="num">$${sh.payRate}/h</td>
+          <td class="num">$${sh.chargeRate}${rateUnitLabel(sh.chargeRateType)}</td>
+          <td class="num">$${sh.payRate}${rateUnitLabel(sh.payRateType)}</td>
           <td><span class="badge ${sh.status==='active'?'b-green':'b-slate'}">${sh.status}</span></td>
           <td><button class="btn sm" onclick="app.editShift('${sh.id}')">Edit</button>
               <button class="btn sm danger" onclick="app.deleteItem('shifts','${sh.id}')">Delete</button></td>
@@ -627,7 +712,7 @@ function employees(){
         <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color)}<div><b>${esc(e.name)}</b><div class="s">${esc(e.entity)} · ${esc(e.phone)}</div></div></div></td>
         <td>${esc(e.position)}</td>
         <td class="muted" style="font-family:monospace;font-size:12.5px">${esc(e.abn)}</td>
-        <td class="num">$${e.payRate}/h</td>
+        <td class="num">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</td>
         <td class="muted">${esc(e.skills)}</td>
         <td>${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick leave</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}</td>
         <td><button class="btn sm" onclick="event.stopPropagation();app.editEmployee('${e.id}')">Edit</button>
@@ -638,6 +723,14 @@ function employees(){
 }
 
 /* ── Payroll helpers ── */
+function getOrCreateEmpInvoice(empId, monthStr){
+  let inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
+  if(!inv){
+    inv = {id:'ei'+Date.now(), empId, month:monthStr, invoiceFile:'', invoiceUrl:'', invoiceAmount:'', cashAdvance:'', cashAdvanceDate:'', payDate:'', status:'pending', uploadedAt:''};
+    db.empinvoices.push(inv);
+  }
+  return inv;
+}
 function payrollCalc(e, yr, mo){
   const monthStr    = `${yr}-${pad(mo+1)}`;
   const periodStart = `${yr}-${pad(mo+1)}-01`;
@@ -713,7 +806,7 @@ function payroll(){
       <button onclick="app.payNav(1)">›</button>
     </div>
   </div>
-  <p class="page-sub">Billing period: 1–25 ${monthName(d)} · Super rate: 11.5% · Total payable: <b>${money(grandTotal)}</b></p>
+  <p class="page-sub">Billing period: 1–25 ${monthName(d)} · Super rate: 12% · Total payable: <b>${money(grandTotal)}</b></p>
   <div class="card">
     <div class="tbl-wrap"><table>
       <thead><tr><th>Employee</th><th>Hours</th><th>Total payable</th><th>Status</th><th></th></tr></thead>
@@ -783,10 +876,11 @@ function empInvoiceModal(empId, yr, mo){
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:20px">
         <div class="kpi"><div class="lbl">Billed hours</div><div class="val">${billedHrs.toFixed(1)}h</div></div>
-        <div class="kpi"><div class="lbl">Pay rate</div><div class="val">$${e.payRate}/h</div></div>
+        <div class="kpi"><div class="lbl">Pay rate</div><div class="val">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</div></div>
         <div class="kpi"><div class="lbl">Gross pay</div><div class="val">${money(gross)}</div></div>
-        <div class="kpi"><div class="lbl">Super (11.5% of base)</div><div class="val">${e.superEligible!==false ? money(superAmt) : '<span style="color:var(--muted-c);font-size:13px">Not eligible</span>'}</div></div>
+        <div class="kpi"><div class="lbl">Super (12% of base)</div><div class="val">${e.superEligible!==false ? money(superAmt) : '<span style="color:var(--muted-c);font-size:13px">Not eligible</span>'}</div></div>
         <div class="kpi" style="grid-column:span 2;border-color:var(--brand)"><div class="lbl">System total payable</div><div class="val" style="color:var(--brand);font-size:26px">${money(total)}</div></div>
+        ${(parseFloat(inv.cashAdvance)||0)>0?`<div class="kpi" style="grid-column:span 2"><div class="lbl">Total payable after cash advance</div><div class="val">${money(total-(parseFloat(inv.cashAdvance)||0))}</div></div>`:''}
       </div>
 
       <div class="sec">Invoice Cross-Check</div>
@@ -799,21 +893,36 @@ function empInvoiceModal(empId, yr, mo){
         ${submitted ? `<span class="badge ${match?'b-green':'b-red'}" style="align-self:center">${match?'✓ Matches system total':'✗ Differs by '+money(diff)}</span>` : ''}
       </div>
 
+      <div class="sec">Cash advance</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
+        <div class="field" style="min-width:140px"><label>Amount ($)</label><input class="input" type="number" id="inv_adv_amt_${e.id}" placeholder="0.00" value="${inv.cashAdvance||''}"></div>
+        <div class="field" style="min-width:160px"><label>Date given</label><input class="input" type="date" id="inv_adv_date_${e.id}" value="${inv.cashAdvanceDate||''}"></div>
+        <button class="btn sm primary" onclick="app.saveCashAdvance('${e.id}','${monthStr}')">Save</button>
+      </div>
+
       <div class="sec">Employee Invoice File</div>
       ${inv.invoiceFile ? `
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;padding:10px 14px;background:#f0fdf4;border:1px solid #22c55e;border-radius:8px">
         <span style="color:#16a34a;font-size:15px">✓</span>
         <span style="flex:1;font-size:13px;font-weight:600">${esc(inv.invoiceFile)}</span>
         <button class="btn sm primary" onclick="app.downloadEmpInvoice('${e.id}','${monthStr}')">Download</button>
+        <button class="btn sm" onclick="app.autoExtractInvoice('${e.id}','${monthStr}')">✨ Auto-extract</button>
       </div>` : ''}
-      <label class="uploader" style="margin-bottom:16px">
-        ${inv.invoiceFile ? 'Replace file' : '＋ Upload invoice (PDF or image)'}
+      <label class="uploader dropzone" style="margin-bottom:16px"
+        ondragover="event.preventDefault();this.classList.add('over')"
+        ondragleave="this.classList.remove('over')"
+        ondrop="app.dropEmpInvoice(event,'${e.id}','${monthStr}')">
+        ${inv.invoiceFile ? 'Replace file (or drag & drop)' : '＋ Upload invoice (PDF or image) — or drag & drop here'}
         <input type="file" accept=".pdf,image/*" onchange="app.uploadEmpInvoice(event,'${e.id}','${monthStr}')">
       </label>
 
       <div class="sec">Status</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
         ${['pending','submitted','approved','paid'].map(s=>`<button class="btn sm ${inv.status===s?'primary':''}" onclick="app.setInvStatus('${e.id}','${monthStr}','${s}')">${s.charAt(0).toUpperCase()+s.slice(1)}</button>`).join('')}
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+        <div class="field" style="min-width:160px"><label>Invoice pay date</label><input class="input" type="date" id="inv_paydate_${e.id}" value="${inv.payDate||''}"></div>
+        <button class="btn sm" onclick="app.saveInvPayDate('${e.id}','${monthStr}')">Save</button>
       </div>
 
     </div>
@@ -1022,7 +1131,7 @@ function field(){
         return `<div class="daygroup">${lbl}</div>`
           +evts.map(({shift,job})=>{
             const site=getSite(shift.siteId);
-            const st=jobDispStatus(job,shift);
+            const st=jobDispStatus(job,shift,emp);
             const isToday=sameDay(dt,NOW);
             const done=job?job.scope.filter(s=>s.done).length:0;
             const tot=shift.scope?.length||0;
@@ -1055,7 +1164,7 @@ function jobModalFor(jobId){
   return ()=>{
     const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
     if(!sh||!site||!emp) return '';
-    const st=jobDispStatus(j,sh);
+    const st=jobDispStatus(j,sh,emp);
     const done=j.scope.filter(s=>s.done).length;
     return ovl(`
       <div class="mhd">
@@ -1155,18 +1264,24 @@ function jobModalFor(jobId){
 function dayModal(y,mo,d){
   return ()=>{
     const date=new Date(y,mo,d);
+    const ds=toDateStr(date);
+    const ph=publicHolidayName(date);
     const evts=calEventsForDate(date, S.calView).sort((a,b)=>a.shift.startTime.localeCompare(b.shift.startTime));
+    const isSupervisorDay = S.role==='supervisor';
     return ovl(`
       <div class="mhd"><div>
         <h2 style="margin:0;font-size:19px">${fmtD(date)}</h2>
         <div class="muted" style="font-size:13px">${evts.length} shift${evts.length!==1?'s':''}</div>
       </div><button class="x" onclick="app.close()">×</button></div>
-      <div class="mbd">${evts.length ? evts.map(({shift,job})=>{
+      <div class="mbd">
+      ${ph?`<div class="note" style="border-color:var(--red);color:var(--red);margin-bottom:10px">🎌 Public holiday — ${esc(ph)}</div>`:''}
+      ${evts.length ? evts.map(({shift,job})=>{
         const emp=getEmployee(shift.assignedTo), site=getSite(shift.siteId);
         if(!emp||!site) return '';
-        const st=jobDispStatus(job,shift);
+        const st=jobDispStatus(job,shift,emp);
         const done=job?job.scope.filter(s=>s.done).length:0;
-        return `<div class="row clk" onclick="app.openEvent('${shift.id}','${toDateStr(date)}')">
+        const canReassign = isSupervisorDay && site.supervisor===S.supEmp;
+        return `<div class="row clk" onclick="app.openEvent('${shift.id}','${ds}')">
           ${av(emp.name,emp.color,'av-sm')}
           <div class="grow">
             <div class="t">${esc(shift.name)} <span class="muted">· ${esc(site.name)}</span></div>
@@ -1177,7 +1292,18 @@ function dayModal(y,mo,d){
             ${sbadge(st)}
             <span class="badge ${shift.type==='oneoff'?'b-purple':'b-blue'}" style="font-size:11px">${shift.type==='oneoff'?'One-off':'Recurring'}</span>
           </div>
-        </div>`;
+        </div>
+        ${S.role==='manager'?`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px 40px">
+          <button class="btn sm" onclick="event.stopPropagation();app.setLeaveType('${shift.id}','${ds}','public_holiday')">Mark public holiday</button>
+          <button class="btn sm" onclick="event.stopPropagation();app.setLeaveType('${shift.id}','${ds}','rdo')">Mark RDO</button>
+          ${job?.leaveType?`<button class="btn sm" onclick="event.stopPropagation();app.setLeaveType('${shift.id}','${ds}','')">Clear leave</button>`:''}
+        </div>`:''}
+        ${canReassign?`<div style="display:flex;gap:8px;align-items:center;margin:-4px 0 10px 40px">
+          <select class="input" style="max-width:220px" id="reassign_${shift.id}_${ds}">
+            ${db.employees.filter(e=>e.status==='active').map(e2=>`<option value="${e2.id}" ${shift.assignedTo===e2.id?'selected':''}>${esc(e2.name)}</option>`).join('')}
+          </select>
+          <button class="btn sm primary" onclick="app.reassignShift('${shift.id}',el('reassign_${shift.id}_${ds}').value)">Reassign</button>
+        </div>`:''}`;
       }).join('') : '<div class="empty">No shifts.</div>'}</div>`, false);
   };
 }
@@ -1241,10 +1367,12 @@ function siteDetailModal(sid){
         <dl class="kv">
           <dt>Address</dt><dd>${esc(s.address)}</dd>
           <dt>Supervisor</dt><dd>${esc(sup?.name||'—')}</dd>
-          <dt>Billing</dt><dd>${esc(s.billing)}</dd>
+          <dt>Billing</dt><dd>${esc(s.billing)}${s.billing==='Daily'?'/day':s.billing==='Fixed monthly'?'/mo':'/h'}</dd>
           <dt>Budget</dt><dd>${money(s.budget)}/mo</dd>
-          <dt>Charge rate</dt><dd>$${s.chargeRate}/h</dd>
-          <dt>Contract start</dt><dd>${esc(s.contractStart)}</dd>
+          <dt>Charge rate</dt><dd>$${s.chargeRate}${s.billing==='Daily'?'/day':s.billing==='Fixed monthly'?'/mo':'/h'}</dd>
+          <dt>Days worked / week</dt><dd>${s.daysPerWeek||'—'}</dd>
+          <dt>Public holiday work</dt><dd>${s.workPublicHolidays?'Yes':'No'}</dd>
+          <dt>Contract start</dt><dd>${s.contractStart?`${esc(s.contractStart)} (${DAYS[parseDate(s.contractStart).getDay()].slice(0,3)})`:'—'}</dd>
         </dl>
         <div class="sec">Shifts (${sh.length})</div>
         ${sh.map(x=>`<div class="row">
@@ -1267,7 +1395,7 @@ function employeeDetailModal(eid){
       <div class="mhd">
         ${av(e.name,e.color)}
         <div><h2 style="margin:0;font-size:19px">${esc(e.name)}${e.preferred?` <span style="font-weight:400;color:var(--muted-c)">(${esc(e.preferred)})</span>`:''}</h2>
-          <div class="muted" style="font-size:13px">${esc(e.empType||e.entity||'Contractor')} · ABN ${esc(e.abn||'—')}</div>
+          <div class="muted" style="font-size:13px">${esc(e.empType||'Contractor')} · ${esc(e.entity||'Sole trader')} · ABN ${esc(e.abn||'—')}</div>
         </div>
         <button class="btn sm" onclick="app.editEmployee('${eid}');app.close()">Edit</button>
         <button class="x" onclick="app.close()">×</button>
@@ -1275,11 +1403,12 @@ function employeeDetailModal(eid){
       <div class="mbd">
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
           ${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick leave</span>':e.status==='inactive'?'<span class="badge b-slate"><span class="dot"></span>Inactive</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}
-          <span class="badge b-slate">$${e.payRate}/h${e.superEligible!==false?' · +11.5% super':''}</span>
+          <span class="badge b-slate">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}${e.superEligible!==false?' · +12% super':''}</span>
         </div>
         <dl class="kv">
           <dt>Phone</dt><dd>${e.phone?`<a href="tel:${esc(e.phone)}">${esc(e.phone)}</a>`:'—'}</dd>
           <dt>Email</dt><dd>${e.email?`<a href="mailto:${esc(e.email)}">${esc(e.email)}</a>`:'—'}</dd>
+          <dt>Address</dt><dd>${esc(e.address||'—')}</dd>
           <dt>Skills</dt><dd>${esc(e.skills||'—')}</dd>
           <dt>Since</dt><dd>${esc(e.since||'—')}</dd>
           ${e.passport?`<dt>Passport</dt><dd>${esc(e.passport)}${e.passportFile?` · <span style="color:var(--green)">✓ on file</span>`:''}</dd>`:''}
@@ -1296,6 +1425,9 @@ function employeeDetailModal(eid){
           <span class="badge ${e.policeCheck?'b-green':'b-red'}">Police check ${e.policeCheck?'✓':'✗'}</span>
           <span class="badge ${e.whiteCard?'b-green':'b-red'}">White card ${e.whiteCard?'✓':'✗'}</span>
           <span class="badge ${e.wwcCheck?'b-green':'b-red'}">WWC check ${e.wwcCheck?'✓':'✗'}</span>
+          <span class="badge ${e.workCover?'b-green':'b-red'}">Work cover ${e.workCover?'✓':'✗'}</span>
+          <span class="badge ${e.labourHireLicence?'b-green':'b-red'}">Labour hire licence ${e.labourHireLicence?'✓':'✗'}</span>
+          <span class="badge ${e.forkliftLicence?'b-green':'b-red'}">Forklift licence ${e.forkliftLicence?'✓':'✗'}</span>
         </div>
         ${e.notes?`<div class="note" style="margin-top:10px">📝 ${esc(e.notes)}</div>`:''}
         ${(e.attachments||[]).length?`
@@ -1360,16 +1492,26 @@ function siteFormModal(existingId, prefillClientId){
       <div class="form-grid single"><div class="field"><label>Address *</label><input class="input" id="sf_address" value="${esc(s?.address||'')}"></div></div>
       <div class="form-grid">
         <div class="field"><label>Billing type</label>
-          <select class="input" id="sf_billing">
+          <select class="input" id="sf_billing" onchange="app.updateSiteRateLabels()">
             <option ${s?.billing==='Fixed monthly'?'selected':''}>Fixed monthly</option>
             <option ${s?.billing==='Hourly'?'selected':''}>Hourly</option>
+            <option ${s?.billing==='Daily'?'selected':''}>Daily</option>
           </select>
         </div>
         <div class="field"><label>Monthly budget ($)</label><input class="input" type="number" id="sf_budget" value="${s?.budget||''}"></div>
       </div>
       <div class="form-grid">
-        <div class="field"><label>Charge rate ($/h)</label><input class="input" type="number" id="sf_charge" value="${s?.chargeRate||''}"></div>
-        <div class="field"><label>Default pay rate ($/h)</label><input class="input" type="number" id="sf_pay" value="${s?.payRate||''}"></div>
+        <div class="field"><label>Charge rate ($<span id="sf_charge_unit">${s?.billing==='Daily'?'/day':s?.billing==='Fixed monthly'?'/mo':'/h'}</span>)</label><input class="input" type="number" id="sf_charge" value="${s?.chargeRate||''}"></div>
+        <div class="field"><label>Default pay rate ($<span id="sf_pay_unit">${s?.billing==='Daily'?'/day':s?.billing==='Fixed monthly'?'/mo':'/h'}</span>)</label><input class="input" type="number" id="sf_pay" value="${s?.payRate||''}"></div>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Days worked / week</label><input class="input" type="number" min="1" max="7" id="sf_daysweek" placeholder="e.g. 5" value="${s?.daysPerWeek||''}"></div>
+        <div class="field"><label>Work on public holidays?</label>
+          <select class="input" id="sf_pubhol">
+            <option value="no"  ${s?.workPublicHolidays===false||s?.workPublicHolidays===undefined?'selected':''}>No</option>
+            <option value="yes" ${s?.workPublicHolidays===true?'selected':''}>Yes</option>
+          </select>
+        </div>
       </div>
       <div class="form-grid">
         <div class="field"><label>Supervisor</label>
@@ -1392,15 +1534,24 @@ function shiftFormModal(existingId, prefillSiteId){
   const sh = existingId ? getShift(existingId) : null;
   const title = sh ? 'Edit shift' : 'New shift';
   const selDays = sh?.days || [1,2,3,4,5];
+  const rateTypeOpts = (selId, current) => `
+    <select class="input" id="${selId}" onchange="calcShiftProfit()">
+      ${[['hourly','Hourly'],['daily','Daily'],['fixed','Fixed'],['weekly','Weekly'],['monthly','Monthly']]
+        .map(([v,l])=>`<option value="${v}" ${(current||'hourly')===v?'selected':''}>${l}</option>`).join('')}
+    </select>`;
+  const worker = sh?.assignedTo ? getEmployee(sh.assignedTo) : null;
   return ()=>ovl(`
     <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.close()">×</button></div>
     <div class="mbd">
       <div class="form-grid">
         <div class="field"><label>Shift name *</label><input class="input" id="shf_name" value="${esc(sh?.name||'')}"></div>
         <div class="field"><label>Site *</label>
+          ${db.sites.length ? `
           <select class="input" id="shf_site">
             ${db.sites.map(s=>`<option value="${s.id}" ${(sh?.siteId||prefillSiteId)===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}
-          </select>
+          </select>` : `
+          <select class="input" id="shf_site" disabled><option value="">No sites yet</option></select>
+          <div style="font-size:12px;margin-top:4px;color:var(--red)">No sites exist yet — <a href="#" onclick="app.close();app.newSite();return false">add a site first</a>.</div>`}
         </div>
       </div>
       <div class="form-grid triple">
@@ -1413,6 +1564,7 @@ function shiftFormModal(existingId, prefillSiteId){
           </select>
         </div>
       </div>
+      <div class="s muted" id="shf_hours_summary" style="margin:-8px 0 14px">Start–end hours shown here once times are set.</div>
       <div id="shf_days_row" style="display:${sh?.type==='oneoff'?'none':'block'}">
         <div class="field" style="margin-bottom:14px"><label>Days of week</label>
           <div class="day-picker">
@@ -1425,16 +1577,32 @@ function shiftFormModal(existingId, prefillSiteId){
           <input class="input" type="date" id="shf_date" value="${sh?.date||toDateStr(NOW)}">
         </div>
       </div>
+      <div id="shf_staff_row" style="display:${sh?.type==='oneoff'?'block':'none'}">
+        <div class="form-grid">
+          <div class="field"><label>Staff needed (headcount)</label><input class="input" type="number" min="1" id="shf_staffcount" value="${sh?.staffCount||1}"></div>
+          <div class="field"><label>Staff category</label>
+            <select class="input" id="shf_staffcategory">
+              <option value="Internal" ${(sh?.staffCategory||'Internal')==='Internal'?'selected':''}>Internal</option>
+              <option value="Subcontractor" ${sh?.staffCategory==='Subcontractor'?'selected':''}>Subcontractor</option>
+            </select>
+          </div>
+        </div>
+      </div>
       <div class="form-grid">
-        <div class="field"><label>Charge rate ($/h) *</label><input class="input" type="number" id="shf_charge" value="${sh?.chargeRate||''}" oninput="calcShiftProfit()"></div>
-        <div class="field"><label>Pay rate ($/h) *</label><input class="input" type="number" id="shf_pay" value="${sh?.payRate||''}" oninput="calcShiftProfit()"></div>
+        <div class="field"><label>Charge rate ($) *</label><input class="input" type="number" id="shf_charge" value="${sh?.chargeRate||''}" oninput="calcShiftProfit()"></div>
+        <div class="field"><label>Charge rate type</label>${rateTypeOpts('shf_chargetype', sh?.chargeRateType)}</div>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Pay rate ($) *</label><input class="input" type="number" id="shf_pay" value="${sh?.payRate||''}" oninput="calcShiftProfit()"></div>
+        <div class="field"><label>Pay rate type</label>${rateTypeOpts('shf_paytype', sh?.payRateType)}</div>
       </div>
       <div class="form-grid">
         <div class="field"><label>Assigned worker</label>
-          <select class="input" id="shf_emp">
+          <select class="input" id="shf_emp" onchange="app.updateShiftWorkerInfo()">
             <option value="">— unassigned —</option>
             ${db.employees.map(e=>`<option value="${e.id}" ${sh?.assignedTo===e.id?'selected':''}>${esc(e.name)}</option>`).join('')}
           </select>
+          <div class="s muted" id="shf_worker_info" style="margin-top:4px">${worker?`${esc(worker.entity||'Sole trader')} · ABN ${esc(worker.abn||'—')}`:''}</div>
         </div>
         <div class="field"><label>Status</label>
           <select class="input" id="shf_status">
@@ -1473,6 +1641,7 @@ function employeeFormModal(existingId){
         <div class="field"><label>Phone</label><input class="input" type="tel" id="ef_phone" value="${esc(e?.phone||'')}"></div>
         <div class="field"><label>Email</label><input class="input" type="email" id="ef_email" value="${esc(e?.email||'')}"></div>
       </div>
+      <div class="form-grid single"><div class="field"><label>Address</label><input class="input" id="ef_address" placeholder="e.g. 10 Example St, Dandenong VIC 3175" value="${esc(e?.address||'')}"></div></div>
       <div class="form-grid">
         <div class="field"><label>Employee type *</label>
           <select class="input" id="ef_emptype">
@@ -1482,11 +1651,26 @@ function employeeFormModal(existingId){
         <div class="field"><label>Position</label><input class="input" id="ef_position" placeholder="e.g. Cleaner, Supervisor" value="${esc(e?.position||'')}"></div>
       </div>
       <div class="form-grid">
-        <div class="field"><label>Pay rate ($/h) *</label><input class="input" type="number" id="ef_pay" value="${e?.payRate||''}"></div>
+        <div class="field"><label>Pay rate ${e?.payRateType==='job'?'($/job)':'($/h)'} *</label><input class="input" type="number" id="ef_pay" value="${e?.payRate||''}"></div>
+        <div class="field"><label>Pay rate type</label>
+          <select class="input" id="ef_payratetype">
+            <option value="hourly" ${(e?.payRateType||'hourly')==='hourly'?'selected':''}>Hourly</option>
+            <option value="job" ${e?.payRateType==='job'?'selected':''}>Job-based (fixed per job)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid">
         <div class="field"><label>Super eligible</label>
           <select class="input" id="ef_supereligible">
-            <option value="yes" ${(e?.superEligible!==false)?'selected':''}>Yes — 11.5% super on top</option>
+            <option value="yes" ${(e?.superEligible!==false)?'selected':''}>Yes — 12% super on top</option>
             <option value="no" ${e?.superEligible===false?'selected':''}>No — pay rate only</option>
+          </select>
+        </div>
+        <div class="field"><label>Entity type</label>
+          <select class="input" id="ef_entity">
+            <option value="Sole trader" ${(e?.entity||'Sole trader')==='Sole trader'?'selected':''}>Sole trader (ABN)</option>
+            <option value="Company" ${e?.entity==='Company'?'selected':''}>Company (ACN)</option>
+            <option value="Partnership" ${e?.entity==='Partnership'?'selected':''}>Partnership (ABN)</option>
           </select>
         </div>
       </div>
@@ -1503,7 +1687,7 @@ function employeeFormModal(existingId){
         <div class="field"><label>Skills / site types</label>
           <select class="input" id="ef_skills">
             <option value="">Select skill type</option>
-            ${['Cleaning','General Labour','Manager'].map(s=>`<option value="${s}" ${e?.skills===s?'selected':''}>${s}</option>`).join('')}
+            ${['Cleaner','Supervisor','Leading Hand','Forklift Driver'].map(s=>`<option value="${s}" ${e?.skills===s?'selected':''}>${s}</option>`).join('')}
           </select>
         </div>
         <div class="field"><label>Status</label>
@@ -1554,6 +1738,18 @@ function employeeFormModal(existingId){
           <label style="display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" id="ef_wwc" ${e?.wwcCheck?'checked':''}> Working With Children (WWC) check</label>
           <input class="input" id="ef_wwc_ref" placeholder="WWC number" value="${esc(e?.wwcRef||'')}" style="flex:1;min-width:160px">
         </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" id="ef_workcover" ${e?.workCover?'checked':''}> Work cover</label>
+          <input class="input" id="ef_workcover_ref" placeholder="Policy / reference number" value="${esc(e?.workCoverRef||'')}" style="flex:1;min-width:160px">
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" id="ef_lhl" ${e?.labourHireLicence?'checked':''}> Labour hire licence</label>
+          <input class="input" id="ef_lhl_ref" placeholder="Licence number" value="${esc(e?.labourHireLicenceRef||'')}" style="flex:1;min-width:160px">
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" id="ef_forklift" ${e?.forkliftLicence?'checked':''}> Forklift licence</label>
+          <input class="input" id="ef_forklift_ref" placeholder="Licence number" value="${esc(e?.forkliftLicenceRef||'')}" style="flex:1;min-width:160px">
+        </div>
       </div>
 
       <div class="sec">Other attachments</div>
@@ -1596,15 +1792,31 @@ function employeeFormModal(existingId){
 
 // ─── 10. APP ACTIONS ─────────────────────────────────────────────────────────
 
+function rateAmount(type, rate, hrs, days){
+  switch(type){
+    case 'daily':   return days*rate;
+    case 'weekly':  return rate;
+    case 'monthly': return rate*12/52; // shown as its weekly-equivalent
+    case 'fixed':   return rate;
+    default:        return hrs*days*rate; // hourly
+  }
+}
 function calcShiftProfit(){
   const t1=el('shf_start')?.value, t2=el('shf_end')?.value;
   const cr=parseFloat(el('shf_charge')?.value)||0, pr=parseFloat(el('shf_pay')?.value)||0;
+  const crType=el('shf_chargetype')?.value||'hourly', prType=el('shf_paytype')?.value||'hourly';
+  const hoursEl=el('shf_hours_summary');
+  const hrs = (t1&&t2) ? timeDiffHrs(t1,t2) : 0;
+  if(hoursEl) hoursEl.textContent = (t1&&t2) ? `Start ${fmtT(t1)} – End ${fmtT(t2)} · ${hrs}h per shift` : 'Start–end hours shown here once times are set.';
   const bar=el('profitBar'); if(!bar) return;
   if(!t1||!t2||!cr) { bar.textContent='Fill in times and rates to see profit estimate.'; return; }
-  const hrs=timeDiffHrs(t1,t2);
   const activeDays=document.querySelectorAll('.day-btn.on').length||5;
-  const wkRev=hrs*activeDays*cr, wkCost=hrs*activeDays*pr, wkProfit=wkRev-wkCost;
-  bar.textContent=`Weekly: ${hrs*activeDays}h · Revenue ${money(wkRev)} · Cost ${money(wkCost)} · Profit ${money(wkProfit)}`;
+  const wkRev=rateAmount(crType,cr,hrs,activeDays);
+  const wkCostBase=rateAmount(prType,pr,hrs,activeDays);
+  const wkSuper=wkCostBase*SUPER;
+  const wkCost=wkCostBase+wkSuper;
+  const wkProfit=wkRev-wkCost;
+  bar.textContent=`Weekly: ${hrs*activeDays}h · Revenue ${money(wkRev)} · Cost ${money(wkCostBase)} + ${money(wkSuper)} super = ${money(wkCost)} · Profit ${money(wkProfit)}`;
 }
 
 function toast(msg){
@@ -1630,7 +1842,11 @@ const app = {
       errEl.style.display='none';
       sessionStorage.setItem('cc_auth', JSON.stringify({username:acct.username, name:acct.name, role:acct.role}));
       S.role = acct.role;
-      S.view = acct.role==='field' ? 'field' : 'dashboard';
+      S.view = acct.role==='field' ? 'field' : acct.role==='supervisor' ? 'calendar' : 'dashboard';
+      if(acct.role==='supervisor' && !S.supEmp){
+        const firstSup = db.employees.find(e=>db.sites.some(s=>s.supervisor===e.id));
+        S.supEmp = firstSup ? firstSup.id : (db.employees[0]?.id||'');
+      }
       render();
     } catch(e) {
       const errEl = el('loginErr');
@@ -1645,14 +1861,37 @@ const app = {
 
   go(v){ S.view=v; render(); },
   close(){ S.modal=null; render(); },
-  setRole(r){ S.role=r; if(r==='field'){ S.view='field'; } else { S.view='dashboard'; } render(); },
+  setRole(r){
+    S.role=r;
+    if(r==='field'){ S.view='field'; }
+    else if(r==='supervisor'){
+      S.view='calendar';
+      if(!S.supEmp){ const firstSup=db.employees.find(e=>db.sites.some(s=>s.supervisor===e.id)); S.supEmp=firstSup?firstSup.id:(db.employees[0]?.id||''); }
+    }
+    else { S.view='dashboard'; }
+    render();
+  },
   setFieldEmp(id){ S.fieldEmp=id; render(); },
   setCalView(v){ S.calView=v; render(); },
+  setCalClient(v){ S.calClient=v; render(); },
+  setAdhocView(v){ S.adhocView=v; render(); },
+  updateSiteRateLabels(){
+    const b=el('sf_billing')?.value;
+    const unit = b==='Daily' ? '/day' : b==='Fixed monthly' ? '/mo' : '/h';
+    if(el('sf_charge_unit')) el('sf_charge_unit').textContent=unit;
+    if(el('sf_pay_unit'))    el('sf_pay_unit').textContent=unit;
+  },
   toggleShiftType(){
     const isOneOff = el('shf_type')?.value==='oneoff';
-    const dr=el('shf_days_row'), dtr=el('shf_date_row');
+    const dr=el('shf_days_row'), dtr=el('shf_date_row'), sr=el('shf_staff_row');
     if(dr)  dr.style.display  = isOneOff ? 'none'  : 'block';
     if(dtr) dtr.style.display = isOneOff ? 'block' : 'none';
+    if(sr)  sr.style.display  = isOneOff ? 'block' : 'none';
+  },
+  updateShiftWorkerInfo(){
+    const info=el('shf_worker_info'); if(!info) return;
+    const emp=getEmployee(el('shf_emp')?.value);
+    info.textContent = emp ? `${emp.entity||'Sole trader'} · ABN ${emp.abn||'—'}` : '';
   },
   calNav(d){ S.calMonth=new Date(S.calMonth.getFullYear(), S.calMonth.getMonth()+d, 1); render(); },
   calToday(){ S.calMonth=new Date(NOW.getFullYear(),NOW.getMonth(),1); render(); },
@@ -1670,24 +1909,45 @@ const app = {
 
   saveInvAmount(empId, monthStr){
     const val = document.getElementById('inv_amt_'+empId)?.value || '';
-    let inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-    if(!inv){ inv={id:'ei'+Date.now(), empId, month:monthStr, invoiceFile:'', invoiceAmount:'', status:'pending', uploadedAt:''}; db.empinvoices.push(inv); }
+    const inv = getOrCreateEmpInvoice(empId, monthStr);
     inv.invoiceAmount = val;
     if(val && inv.status==='pending') inv.status='submitted';
     Store.save('empinvoices', db.empinvoices);
     render();
   },
 
+  saveCashAdvance(empId, monthStr){
+    const inv = getOrCreateEmpInvoice(empId, monthStr);
+    inv.cashAdvance = document.getElementById('inv_adv_amt_'+empId)?.value || '';
+    inv.cashAdvanceDate = document.getElementById('inv_adv_date_'+empId)?.value || '';
+    Store.save('empinvoices', db.empinvoices);
+    toast('Cash advance saved.'); render();
+  },
+
+  saveInvPayDate(empId, monthStr){
+    const inv = getOrCreateEmpInvoice(empId, monthStr);
+    inv.payDate = document.getElementById('inv_paydate_'+empId)?.value || '';
+    Store.save('empinvoices', db.empinvoices);
+    toast('Invoice pay date saved.'); render();
+  },
+
   async uploadEmpInvoice(event, empId, monthStr){
     const file = event.target.files[0]; if(!file) return;
+    app._uploadEmpInvoiceFile(file, empId, monthStr);
+  },
+
+  dropEmpInvoice(event, empId, monthStr){
+    event.preventDefault();
+    event.currentTarget.classList.remove('over');
+    const file = event.dataTransfer?.files?.[0]; if(!file) return;
+    app._uploadEmpInvoiceFile(file, empId, monthStr);
+  },
+
+  async _uploadEmpInvoiceFile(file, empId, monthStr){
     toast('Uploading invoice...');
     try {
       const url = await sbUpload(`invoices/${empId}/${monthStr}/${file.name}`, file);
-      let inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-      if(!inv){
-        inv={id:'ei'+Date.now(), empId, month:monthStr, invoiceFile:'', invoiceUrl:'', invoiceAmount:'', status:'pending', uploadedAt:''};
-        db.empinvoices.push(inv);
-      }
+      const inv = getOrCreateEmpInvoice(empId, monthStr);
       inv.invoiceFile = file.name; inv.invoiceUrl = url;
       inv.uploadedAt = new Date().toISOString();
       if(inv.status==='pending') inv.status='submitted';
@@ -1696,10 +1956,18 @@ const app = {
     } catch(e){ console.error(e); toast('Upload failed — check Storage bucket.'); }
   },
 
+  // Stub: reading amounts off the uploaded file automatically needs an OCR
+  // service wired up with an API key. Structured so that call can drop in here.
+  async autoExtractInvoice(empId, monthStr){
+    const inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
+    if(!inv?.invoiceUrl){ toast('Upload an invoice file first.'); return; }
+    toast('Auto-extract needs an OCR service connected — not configured yet.');
+  },
+
   setInvStatus(empId, monthStr, status){
-    let inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-    if(!inv){ inv={id:'ei'+Date.now(), empId, month:monthStr, invoiceFile:'', invoiceAmount:'', status:'pending', uploadedAt:''}; db.empinvoices.push(inv); }
+    const inv = getOrCreateEmpInvoice(empId, monthStr);
     inv.status = status;
+    if(status==='paid' && !inv.payDate) inv.payDate = toDateStr(NOW);
     Store.save('empinvoices', db.empinvoices);
     render();
   },
@@ -1800,6 +2068,8 @@ const app = {
       budget:parseFloat(el('sf_budget')?.value)||0,
       chargeRate:parseFloat(el('sf_charge')?.value)||0,
       payRate:parseFloat(el('sf_pay')?.value)||0,
+      daysPerWeek:parseInt(el('sf_daysweek')?.value)||null,
+      workPublicHolidays: el('sf_pubhol')?.value==='yes',
       supervisor:el('sf_sup')?.value||'',
       contractStart:el('sf_start')?.value||'',
       status:'active', hue: Math.floor(Math.random()*360),
@@ -1816,19 +2086,25 @@ const app = {
   saveShift(id){
     const name=el('shf_name')?.value.trim();
     if(!name){ toast('Shift name is required.'); return; }
+    const siteId=el('shf_site')?.value||'';
+    if(!siteId){ toast('Add a site before creating a shift.'); return; }
     const days=[...document.querySelectorAll('.day-btn.on')].map(b=>parseInt(b.dataset.day));
     const scopeRaw=el('shf_scope')?.value||'';
     const scope=scopeRaw.split('\n').map(s=>s.trim()).filter(Boolean);
     const type=el('shf_type')?.value||'recurring';
     const data={
-      name, siteId:el('shf_site')?.value||'',
+      name, siteId,
       type,
       days: type==='oneoff' ? [] : days,
       date: type==='oneoff' ? (el('shf_date')?.value||toDateStr(NOW)) : null,
       startTime:el('shf_start')?.value||'06:00',
       endTime:el('shf_end')?.value||'09:00',
       chargeRate:parseFloat(el('shf_charge')?.value)||0,
+      chargeRateType:el('shf_chargetype')?.value||'hourly',
       payRate:parseFloat(el('shf_pay')?.value)||0,
+      payRateType:el('shf_paytype')?.value||'hourly',
+      staffCount: type==='oneoff' ? (parseInt(el('shf_staffcount')?.value)||1) : null,
+      staffCategory: type==='oneoff' ? (el('shf_staffcategory')?.value||'Internal') : null,
       assignedTo:el('shf_emp')?.value||'',
       status:el('shf_status')?.value||'active',
       scope,
@@ -1849,10 +2125,13 @@ const app = {
       preferred:el('ef_preferred')?.value.trim()||'',
       phone:el('ef_phone')?.value.trim()||'',
       email:el('ef_email')?.value.trim()||'',
+      address:el('ef_address')?.value.trim()||'',
       empType:el('ef_emptype')?.value||'Casual',
       position:el('ef_position')?.value.trim()||'',
+      entity:el('ef_entity')?.value||'Sole trader',
       abn:el('ef_abn')?.value.trim()||'',
       payRate:parseFloat(el('ef_pay')?.value)||0,
+      payRateType:el('ef_payratetype')?.value||'hourly',
       superEligible: el('ef_supereligible')?.value !== 'no',
       skills:el('ef_skills')?.value||'',
       status:el('ef_status')?.value||'active',
@@ -1865,6 +2144,9 @@ const app = {
       policeCheck:el('ef_police')?.checked||false, policeRef:el('ef_police_ref')?.value.trim()||'',
       whiteCard:el('ef_wcard')?.checked||false,    whiteCardRef:el('ef_wcard_ref')?.value.trim()||'',
       wwcCheck:el('ef_wwc')?.checked||false,       wwcRef:el('ef_wwc_ref')?.value.trim()||'',
+      workCover:el('ef_workcover')?.checked||false, workCoverRef:el('ef_workcover_ref')?.value.trim()||'',
+      labourHireLicence:el('ef_lhl')?.checked||false, labourHireLicenceRef:el('ef_lhl_ref')?.value.trim()||'',
+      forkliftLicence:el('ef_forklift')?.checked||false, forkliftLicenceRef:el('ef_forklift_ref')?.value.trim()||'',
       bankName:el('ef_bankname')?.value.trim()||'',
       bankAcctName:el('ef_bankacctname')?.value.trim()||'',
       bsb:el('ef_bsb')?.value.trim()||'',
@@ -1982,6 +2264,23 @@ const app = {
     Store.update('employees',id,{status:'active'});
     toast('Welcome back! Status set to active.'); render();
   },
+
+  // ── Public holiday / RDO leave on a shift instance ──
+  setLeaveType(shiftId, ds, type){
+    const j = getOrCreateJob(shiftId, ds);
+    Store.update('jobs', j.id, {leaveType: type||''});
+    toast(type ? (type==='rdo'?'Marked as RDO.':'Marked as public holiday.') : 'Leave cleared.');
+    render();
+  },
+
+  // ── Supervisor: reassign a shift's worker ──
+  reassignShift(shiftId, newEmpId){
+    if(!newEmpId) return;
+    Store.update('shifts', shiftId, {assignedTo:newEmpId});
+    toast('Shift reassigned.');
+    render();
+  },
+  setSupEmp(id){ S.supEmp=id; render(); },
 };
 
 // expose calcShiftProfit globally (called from oninput)
