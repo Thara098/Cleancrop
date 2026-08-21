@@ -36,6 +36,47 @@ const PUBLIC_HOLIDAYS_AU = {
 function publicHolidayName(d){ return PUBLIC_HOLIDAYS_AU[toDateStr(d)] || null; }
 function rateUnitLabel(type){ return {daily:'/day', fixed:' flat', weekly:'/wk', monthly:'/mo'}[type] || '/h'; }
 
+// ─── ABN / ACN helpers ────────────────────────────────────────────────────────
+function isCompanyEntity(entity){ return entity==='Company'; }
+function abnAcnLabel(entity){ return isCompanyEntity(entity) ? 'ACN' : 'ABN'; }
+function abnAcnDigitCount(entity){ return isCompanyEntity(entity) ? 9 : 11; }
+function validateAbnDigits(raw){
+  if(raw.length!==11 || !/^\d{11}$/.test(raw)) return false;
+  const weights=[10,1,3,5,7,9,11,13,15,17,19];
+  const digits=raw.split('').map(Number);
+  digits[0]-=1;
+  return digits.reduce((s,d,i)=>s+d*weights[i],0) % 89 === 0;
+}
+function validateAcnDigits(raw){
+  if(raw.length!==9 || !/^\d{9}$/.test(raw)) return false;
+  const weights=[8,7,6,5,4,3,2,1];
+  const digits=raw.split('').map(Number);
+  const remainder=digits.slice(0,8).reduce((s,d,i)=>s+d*weights[i],0) % 10;
+  return ((10-remainder)%10) === digits[8];
+}
+function validateAbnAcn(entity, raw){ return isCompanyEntity(entity) ? validateAcnDigits(raw) : validateAbnDigits(raw); }
+function fmtAbnAcnValue(digits, entity){
+  if(isCompanyEntity(entity)){
+    let v=digits.slice(0,9);
+    if(v.length>3) v=v.slice(0,3)+' '+v.slice(3);
+    if(v.length>7) v=v.slice(0,7)+' '+v.slice(7);
+    return v;
+  }
+  let v=digits.slice(0,11);
+  if(v.length>2) v=v.slice(0,2)+' '+v.slice(2);
+  if(v.length>6) v=v.slice(0,6)+' '+v.slice(6);
+  if(v.length>10) v=v.slice(0,10)+' '+v.slice(10);
+  return v;
+}
+function abnAcnStatusHtml(entity, formattedValue){
+  const raw=(formattedValue||'').replace(/\D/g,'');
+  const label=abnAcnLabel(entity), need=abnAcnDigitCount(entity);
+  if(raw.length<need) return `Enter ${need}-digit ${label}`;
+  return validateAbnAcn(entity, raw)
+    ? `<span style="color:var(--green)">✓ Valid ${label}</span>`
+    : `<span style="color:#ef4444">✗ Invalid ${label} — check the number</span>`;
+}
+
 const el = id => document.getElementById(id);
 let _uid = 1000;
 const uid = () => 'id' + (++_uid) + Math.random().toString(36).slice(2,6);
@@ -707,7 +748,7 @@ function employees(){
   <p class="page-sub">${db.employees.filter(e=>e.status==='active').length} active · ${db.employees.filter(e=>e.status==='sick').length} on sick leave</p>
   <div class="card">
     <div class="tbl-wrap"><table>
-      <thead><tr><th>Name</th><th>Position</th><th>ABN</th><th>Pay rate</th><th>Skills</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Position</th><th>ABN/ACN</th><th>Pay rate</th><th>Skills</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${db.employees.map(e=>`<tr class="clk" onclick="app.openEmployee('${e.id}')">
         <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color)}<div><b>${esc(e.name)}</b><div class="s">${esc(e.entity)} · ${esc(e.phone)}</div></div></div></td>
         <td>${esc(e.position)}</td>
@@ -1395,7 +1436,7 @@ function employeeDetailModal(eid){
       <div class="mhd">
         ${av(e.name,e.color)}
         <div><h2 style="margin:0;font-size:19px">${esc(e.name)}${e.preferred?` <span style="font-weight:400;color:var(--muted-c)">(${esc(e.preferred)})</span>`:''}</h2>
-          <div class="muted" style="font-size:13px">${esc(e.empType||'Contractor')} · ${esc(e.entity||'Sole trader')} · ABN ${esc(e.abn||'—')}</div>
+          <div class="muted" style="font-size:13px">${esc(e.empType||'Contractor')} · ${esc(e.entity||'Sole trader')} · ${abnAcnLabel(e.entity)} ${esc(e.abn||'—')}</div>
         </div>
         <button class="btn sm" onclick="app.editEmployee('${eid}');app.close()">Edit</button>
         <button class="x" onclick="app.close()">×</button>
@@ -1602,7 +1643,7 @@ function shiftFormModal(existingId, prefillSiteId){
             <option value="">— unassigned —</option>
             ${db.employees.map(e=>`<option value="${e.id}" ${sh?.assignedTo===e.id?'selected':''}>${esc(e.name)}</option>`).join('')}
           </select>
-          <div class="s muted" id="shf_worker_info" style="margin-top:4px">${worker?`${esc(worker.entity||'Sole trader')} · ABN ${esc(worker.abn||'—')}`:''}</div>
+          <div class="s muted" id="shf_worker_info" style="margin-top:4px">${worker?`${esc(worker.entity||'Sole trader')} · ${abnAcnLabel(worker.entity)} ${esc(worker.abn||'—')}`:''}</div>
         </div>
         <div class="field"><label>Status</label>
           <select class="input" id="shf_status">
@@ -1667,7 +1708,7 @@ function employeeFormModal(existingId){
           </select>
         </div>
         <div class="field"><label>Entity type</label>
-          <select class="input" id="ef_entity">
+          <select class="input" id="ef_entity" onchange="app.onEntityChange()">
             <option value="Sole trader" ${(e?.entity||'Sole trader')==='Sole trader'?'selected':''}>Sole trader (ABN)</option>
             <option value="Company" ${e?.entity==='Company'?'selected':''}>Company (ACN)</option>
             <option value="Partnership" ${e?.entity==='Partnership'?'selected':''}>Partnership (ABN)</option>
@@ -1676,10 +1717,9 @@ function employeeFormModal(existingId){
       </div>
       <div class="form-grid">
         <div class="field">
-          <label>ABN</label>
-          <input class="input" id="ef_abn" placeholder="e.g. 12 345 678 901" value="${esc(e?.abn||'')}" oninput="app.fmtAbn(this)" maxlength="14">
-          <div id="ef_abn_status" style="font-size:12px;margin-top:4px;color:var(--muted-c)">${e?.abnVerified?`<span style="color:var(--green)">✓ Verified</span>`:'Enter 11-digit ABN'}</div>
-          <button type="button" class="btn sm" style="margin-top:6px" onclick="app.verifyAbn()">Verify ABN</button>
+          <label id="ef_abn_label">${abnAcnLabel(e?.entity||'Sole trader')}</label>
+          <input class="input" id="ef_abn" placeholder="${isCompanyEntity(e?.entity)?'e.g. 123 456 789':'e.g. 12 345 678 901'}" value="${esc(e?.abn||'')}" oninput="app.fmtAbnAcn(this)" maxlength="${isCompanyEntity(e?.entity)?11:14}">
+          <div id="ef_abn_status" style="font-size:12px;margin-top:4px;color:var(--muted-c)">${abnAcnStatusHtml(e?.entity||'Sole trader', e?.abn||'')}</div>
         </div>
         <div class="field"><label>Started</label><input class="input" type="month" id="ef_since" value="${esc(e?.since||'')}"></div>
       </div>
@@ -1891,7 +1931,7 @@ const app = {
   updateShiftWorkerInfo(){
     const info=el('shf_worker_info'); if(!info) return;
     const emp=getEmployee(el('shf_emp')?.value);
-    info.textContent = emp ? `${emp.entity||'Sole trader'} · ABN ${emp.abn||'—'}` : '';
+    info.textContent = emp ? `${emp.entity||'Sole trader'} · ${abnAcnLabel(emp.entity)} ${emp.abn||'—'}` : '';
   },
   calNav(d){ S.calMonth=new Date(S.calMonth.getFullYear(), S.calMonth.getMonth()+d, 1); render(); },
   calToday(){ S.calMonth=new Date(NOW.getFullYear(),NOW.getMonth(),1); render(); },
@@ -1986,29 +2026,27 @@ const app = {
     }
   },
 
-  // ABN helpers
-  fmtAbn(input){
-    let v=input.value.replace(/\D/g,'').slice(0,11);
-    if(v.length>2) v=v.slice(0,2)+' '+v.slice(2);
-    if(v.length>6) v=v.slice(0,6)+' '+v.slice(6);
-    if(v.length>10) v=v.slice(0,10)+' '+v.slice(10);
-    input.value=v;
+  // ABN/ACN helpers — format + validate live as the user types, no button needed
+  fmtAbnAcn(input){
+    const entity=el('ef_entity')?.value||'Sole trader';
+    input.value=fmtAbnAcnValue(input.value.replace(/\D/g,''), entity);
+    app.refreshAbnStatus();
   },
-  verifyAbn(){
-    const raw=(el('ef_abn')?.value||'').replace(/\s/g,'');
+  refreshAbnStatus(){
+    const entity=el('ef_entity')?.value||'Sole trader';
     const status=el('ef_abn_status');
-    if(!status) return;
-    if(raw.length!==11||!/^\d{11}$/.test(raw)){ status.innerHTML='<span style="color:#ef4444">ABN must be 11 digits</span>'; return; }
-    // ABN checksum validation (Australian algorithm)
-    const weights=[10,1,3,5,7,9,11,13,15,17,19];
-    const digits=raw.split('').map(Number);
-    digits[0]-=1;
-    const sum=digits.reduce((s,d,i)=>s+d*weights[i],0);
-    if(sum%89===0){
-      status.innerHTML='<span style="color:var(--green)">✓ Valid ABN format</span>';
-    } else {
-      status.innerHTML='<span style="color:#ef4444">✗ Invalid ABN — check the number</span>';
+    if(status) status.innerHTML=abnAcnStatusHtml(entity, el('ef_abn')?.value||'');
+  },
+  onEntityChange(){
+    const entity=el('ef_entity')?.value||'Sole trader';
+    const label=el('ef_abn_label'); if(label) label.textContent=abnAcnLabel(entity);
+    const input=el('ef_abn');
+    if(input){
+      input.value=fmtAbnAcnValue(input.value.replace(/\D/g,''), entity);
+      input.placeholder=isCompanyEntity(entity)?'e.g. 123 456 789':'e.g. 12 345 678 901';
+      input.maxLength=isCompanyEntity(entity)?11:14;
     }
+    app.refreshAbnStatus();
   },
 
   openDay(y,m,d){ S.modal=dayModal(y,m,d); render(); },
@@ -2130,6 +2168,7 @@ const app = {
       position:el('ef_position')?.value.trim()||'',
       entity:el('ef_entity')?.value||'Sole trader',
       abn:el('ef_abn')?.value.trim()||'',
+      abnVerified: validateAbnAcn(el('ef_entity')?.value||'Sole trader', (el('ef_abn')?.value||'').replace(/\D/g,'')),
       payRate:parseFloat(el('ef_pay')?.value)||0,
       payRateType:el('ef_payratetype')?.value||'hourly',
       superEligible: el('ef_supereligible')?.value !== 'no',
