@@ -328,11 +328,13 @@ function paintSidebar(auth){
   // field user picker
   const up=el('userPick');
   if(S.role==='field'){
+    if(!db.employees.some(e=>e.id===S.fieldEmp) && db.employees.length) S.fieldEmp = db.employees[0].id;
     up.style.display='block';
     up.innerHTML=`<select onchange="app.setFieldEmp(this.value)">
         ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.fieldEmp?'selected':''}>${esc(e.name)}${e.status==='sick'?' (sick)':''}</option>`).join('')}
       </select>`;
   } else if(S.role==='supervisor'){
+    if(!db.employees.some(e=>e.id===S.supEmp) && db.employees.length) S.supEmp = db.employees[0].id;
     up.style.display='block';
     up.innerHTML=`<select onchange="app.setSupEmp(this.value)">
         ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.supEmp?'selected':''}>${esc(e.name)}</option>`).join('')}
@@ -394,13 +396,13 @@ function dashboard(){
   const todayRows = todayEvt.map(({shift,job})=>{
     const emp  = getEmployee(shift.assignedTo);
     const site = getSite(shift.siteId);
-    if(!emp||!site) return '';
+    if(!site) return '';
     const st = jobDispStatus(job, shift, emp);
     return `<div class="row clk" onclick="app.openEvent('${shift.id}','${toDateStr(NOW)}')">
-      ${av(emp.name, emp.color, 'av-sm')}
+      ${emp ? av(emp.name, emp.color, 'av-sm') : av('Unassigned', '#94a3b8', 'av-sm')}
       <div class="grow">
         <div class="t truncate">${esc(shift.name)} <span class="muted">· ${esc(site.name)}</span></div>
-        <div class="s">${fmtT(shift.startTime)}–${fmtT(shift.endTime)} · ${esc(emp.name)}</div>
+        <div class="s">${fmtT(shift.startTime)}–${fmtT(shift.endTime)} · ${emp?esc(emp.name):'Unassigned'}</div>
       </div>
       <div class="right">${sbadge(st)}</div>
     </div>`;
@@ -411,9 +413,9 @@ function dashboard(){
 
   const recentRows = recentJobs.map(j=>{
     const sh = getShift(j.shiftId), site = getSite(j.siteId), emp = getEmployee(j.assignedTo);
-    if(!sh||!site||!emp) return '';
+    if(!sh||!site) return '';
     return `<div class="row clk" onclick="app.openJob('${j.id}')">
-      ${av(emp.name,emp.color,'av-sm')}
+      ${emp ? av(emp.name,emp.color,'av-sm') : av('Unassigned','#94a3b8','av-sm')}
       <div class="grow">
         <div class="t truncate">${esc(sh.name)}</div>
         <div class="s">${esc(site.name)} · ${j.date}</div>
@@ -493,10 +495,9 @@ function calendar(){
     const evts = calEventsForDate(cd, S.calView);
     const chips= evts.slice(0,3).map(({shift,job})=>{
       const emp=getEmployee(shift.assignedTo);
-      if(!emp) return '';
       const st=jobDispStatus(job,shift,emp);
-      const dotColor = st==='completed'?'var(--green)':st==='overdue'?'var(--red)':st==='in_progress'?'var(--amber)':st==='sick'?'var(--purple)':st==='rdo'?'var(--blue)':st==='public_holiday'?'var(--red)':emp.color;
-      return `<div class="cal-chip" title="${esc(shift.name)} · ${esc(emp.name)}"><span class="cd" style="background:${dotColor}"></span><span style="overflow:hidden;text-overflow:ellipsis">${esc(getSite(shift.siteId)?.name||'')} ${fmtT(shift.startTime)}</span></div>`;
+      const dotColor = st==='completed'?'var(--green)':st==='overdue'?'var(--red)':st==='in_progress'?'var(--amber)':st==='sick'?'var(--purple)':st==='rdo'?'var(--blue)':st==='public_holiday'?'var(--red)':(emp?emp.color:'#94a3b8');
+      return `<div class="cal-chip" title="${esc(shift.name)} · ${emp?esc(emp.name):'Unassigned'}"><span class="cd" style="background:${dotColor}"></span><span style="overflow:hidden;text-overflow:ellipsis">${esc(getSite(shift.siteId)?.name||'')} ${fmtT(shift.startTime)}</span></div>`;
     }).join('');
     const more = evts.length>3?`<div class="cal-more">+${evts.length-3} more</div>`:'';
     const dateNumHtml = isToday?`<span class="today-num">${cd.getDate()}</span>`:`<span>${cd.getDate()}</span>`;
@@ -630,13 +631,13 @@ function jobs(){
       <thead><tr><th>Shift</th><th>Site</th><th>Worker</th><th>Date</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${list.length ? list.map(j=>{
         const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
-        if(!sh||!site||!emp) return '';
+        if(!sh||!site) return '';
         const st=jobDispStatus(j,sh,emp);
         const done=j.scope.filter(s=>s.done).length;
         return `<tr class="clk" onclick="app.openJob('${j.id}')">
           <td><b>${esc(sh.name)}</b></td>
           <td>${esc(site.name)}</td>
-          <td><div style="display:flex;align-items:center;gap:7px">${av(emp.name,emp.color,'av-sm')}<span>${esc(emp.name.split(' ')[0])}</span></div></td>
+          <td>${emp?`<div style="display:flex;align-items:center;gap:7px">${av(emp.name,emp.color,'av-sm')}<span>${esc(emp.name.split(' ')[0])}</span></div>`:'<span class="muted">Unassigned</span>'}</td>
           <td>${j.date}</td>
           <td><div style="display:flex;align-items:center;gap:7px"><div class="prog" style="width:70px"><i style="width:${j.scope.length?Math.round(done/j.scope.length*100):0}%"></i></div><span class="s">${done}/${j.scope.length}</span></div></td>
           <td>${sbadge(st)}</td>
@@ -1204,7 +1205,7 @@ function jobModalFor(jobId){
   if(!j) return ()=>'';
   return ()=>{
     const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
-    if(!sh||!site||!emp) return '';
+    if(!sh||!site) return '';
     const st=jobDispStatus(j,sh,emp);
     const done=j.scope.filter(s=>s.done).length;
     return ovl(`
@@ -1226,7 +1227,7 @@ function jobModalFor(jobId){
           <dt>Company</dt><dd><b>${esc(clientOf(site.id)?.name||'—')}</b></dd>
           <dt>Address</dt><dd>${esc(site.address||'—')}</dd>
           <dt>Scheduled</dt><dd>${fmtT(sh.startTime)} – ${fmtT(sh.endTime)} · ${timeDiffHrs(sh.startTime,sh.endTime)}h</dd>
-          <dt>Worker</dt><dd>${esc(emp.name)}</dd>
+          <dt>Worker</dt><dd>${emp?esc(emp.name):'<span class="muted">Unassigned</span>'}</dd>
           ${S.role==='manager'?`<dt>Pricing</dt><dd>$${sh.chargeRate}/h charge · $${sh.payRate}/h cost</dd>`:''}
         </dl>
 
@@ -1318,15 +1319,15 @@ function dayModal(y,mo,d){
       ${ph?`<div class="note" style="border-color:var(--red);color:var(--red);margin-bottom:10px">🎌 Public holiday — ${esc(ph)}</div>`:''}
       ${evts.length ? evts.map(({shift,job})=>{
         const emp=getEmployee(shift.assignedTo), site=getSite(shift.siteId);
-        if(!emp||!site) return '';
+        if(!site) return '';
         const st=jobDispStatus(job,shift,emp);
         const done=job?job.scope.filter(s=>s.done).length:0;
         const canReassign = isSupervisorDay && site.supervisor===S.supEmp;
         return `<div class="row clk" onclick="app.openEvent('${shift.id}','${ds}')">
-          ${av(emp.name,emp.color,'av-sm')}
+          ${emp?av(emp.name,emp.color,'av-sm'):av('Unassigned','#94a3b8','av-sm')}
           <div class="grow">
             <div class="t">${esc(shift.name)} <span class="muted">· ${esc(site.name)}</span></div>
-            <div class="s">🕐 ${fmtT(shift.startTime)}–${fmtT(shift.endTime)} · ${esc(emp.name)}</div>
+            <div class="s">🕐 ${fmtT(shift.startTime)}–${fmtT(shift.endTime)} · ${emp?esc(emp.name):'Unassigned'}</div>
             ${job?`<div class="prog" style="margin-top:5px;width:120px"><i style="width:${job.scope.length?Math.round(done/job.scope.length*100):0}%"></i></div>`:''}
           </div>
           <div class="right">
