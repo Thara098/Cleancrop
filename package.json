@@ -1,0 +1,5 @@
+{
+  "name": "cleancops",
+  "private": true,
+  "scripts": { "test": "node --test" }
+}

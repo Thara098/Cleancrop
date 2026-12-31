@@ -4,37 +4,30 @@
    ============================================================ */
 
 // ─── SUPABASE CONFIG ─────────────────────────────────────────────────────────
-// Paste your Supabase project URL and anon key here (supabase.com → project settings → API)
-const SUPABASE_URL = 'https://qghddefdefzwvmonwqij.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_eu3hml1YME-ttmUUsBJd4A_XURyJZap';
-const _sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+// STAGING database (test data only). Production will need its own URL and key here before release.
+// The publishable key is meant to be public: access is controlled by sign-in and the database rules.
+const SUPABASE_URL = 'https://okxktwpktmlloaelueac.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_rotTbf2EBtyXeiHbvKmKTA_mebKgi2z';
+// Another site must not be able to show this app inside its own page and trick people into clicking.
+if(self!==top){ document.body.textContent='Please open CleanCops in its own tab.'; throw new Error('framed'); }
+// Sign-in lasts until the browser tab is closed.
+const _sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth:   {storage:window.sessionStorage},
+  global: {fetch:(url,opts={})=>fetch(url,{...opts, signal:opts.signal||AbortSignal.timeout(60000)})},
+});
 
 // ─── 1. CONFIG & HELPERS ──────────────────────────────────────────────────────
 
-const ACCOUNTS = [
-  { username: 'admin',      password: 'cleancops', role: 'manager',    name: 'Admin Manager' },
-  { username: 'worker',     password: 'cleancops', role: 'field',      name: 'Field Worker' },
-  { username: 'supervisor', password: 'cleancops', role: 'supervisor', name: 'Site Supervisor' },
-];
-
-const NOW   = new Date();
-const GST   = 0.10;
-const SUPER = 0.12; // Australian super guarantee rate from 1 Jul 2025
+let NOW = melbourneNow(); // refreshed on every redraw
 const DAYS  = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MON   = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const COLORS= ['#0d9488','#2563eb','#7c3aed','#db2777','#ea580c','#0891b2','#84cc16','#65a30d'];
 const DAY_LABELS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
-// Australian national public holidays (VIC-observed) — extend year-by-year as needed
-const PUBLIC_HOLIDAYS_AU = {
-  '2026-01-01':"New Year's Day", '2026-01-26':'Australia Day', '2026-03-09':'Labour Day (VIC)',
-  '2026-04-03':'Good Friday', '2026-04-04':'Easter Saturday', '2026-04-06':'Easter Monday',
-  '2026-04-25':'Anzac Day', '2026-06-08':"King's Birthday (VIC)", '2026-11-03':'Melbourne Cup Day (VIC)',
-  '2026-12-25':'Christmas Day', '2026-12-26':'Boxing Day',
-  '2027-01-01':"New Year's Day", '2027-01-26':'Australia Day', '2027-12-25':'Christmas Day', '2027-12-26':'Boxing Day',
-};
-function publicHolidayName(d){ return PUBLIC_HOLIDAYS_AU[toDateStr(d)] || null; }
-function rateUnitLabel(type){ return {daily:'/day', fixed:' flat', weekly:'/wk', monthly:'/mo'}[type] || '/h'; }
+function siteUnit(billing){ return billing==='Daily'?'/day':billing==='Fixed monthly'?'/mo':'/h'; }
+const badEmail = v => !!v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+const badRate  = id => { const v=el(id)?.value; return v==='' || !(Number(v)>=0); };
+function rateUnitLabel(type){ return {daily:'/day', fixed:'/visit', weekly:'/wk', monthly:'/mo'}[type] || '/h'; }
 
 // ─── ABN / ACN helpers ────────────────────────────────────────────────────────
 function isCompanyEntity(entity){ return entity==='Company'; }
@@ -78,17 +71,10 @@ function abnAcnStatusHtml(entity, formattedValue){
 }
 
 const el = id => document.getElementById(id);
-let _uid = 1000;
-const uid = () => 'id' + (++_uid) + Math.random().toString(36).slice(2,6);
+const uid = () => crypto.randomUUID();
 
-const pad   = n => String(n).padStart(2,'0');
-const esc   = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const money = n => '$'+Math.round(n).toLocaleString('en-AU');
-
-function toDateStr(d){ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
-function parseDate(s){ const[y,m,d]=s.split('-').map(Number); return new Date(y,m-1,d); }
+const esc   = s => String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function sameDay(a,b){ return toDateStr(a)===toDateStr(b); }
-function addDays(d,n){ const t=new Date(d); t.setDate(t.getDate()+n); return t; }
 function startOfWeekMon(d){ const t=new Date(d); t.setHours(0,0,0,0); const dow=(t.getDay()+6)%7; t.setDate(t.getDate()-dow); return t; }
 function monthName(d){ return MON[d.getMonth()]+' '+d.getFullYear(); }
 function fmtD(d){ return DAYS[d.getDay()]+' '+d.getDate()+' '+MON[d.getMonth()]; }
@@ -99,17 +85,22 @@ function fmtT(timeStr){
   const ap=h<12?'am':'pm'; const hh=h%12||12;
   return hh+(m?':'+pad(m):'')+ap;
 }
-function timeDiffHrs(t1,t2){
-  const[h1,m1]=(t1||'0:00').split(':').map(Number);
-  const[h2,m2]=(t2||'0:00').split(':').map(Number);
-  let mins=(h2*60+m2)-(h1*60+m1);
-  if(mins<0) mins+=24*60; // handle overnight shifts
-  return Math.round(mins/60*10)/10;
-}
 function colorFor(name){ let h=0; for(const c of String(name)) h=(h+c.charCodeAt(0))%COLORS.length; return COLORS[h]; }
 function initials(name){ return String(name).split(' ').map(p=>p[0]).join('').slice(0,2).toUpperCase(); }
+// white or dark text, whichever is easier to read on this colour
+function inkOn(hex){
+  const n=parseInt(String(hex).slice(1),16), lin=v=>{ v/=255; return v<=.04045?v/12.92:((v+.055)/1.055)**2.4; };
+  const l=.2126*lin(n>>16&255)+.7152*lin(n>>8&255)+.0722*lin(n&255);
+  return 1.05/(l+.05)>=4.5 ? '#fff' : '#0f172a';
+}
 function av(name,color,cls=''){
-  return `<span class="avatar ${cls}" style="background:${color||colorFor(name)}">${initials(name)}</span>`;
+  const bg=/^#[0-9a-f]{6}$/i.test(color)?color:colorFor(name);
+  return `<span class="avatar ${cls}" aria-hidden="true" style="background:${bg};color:${inkOn(bg)}">${esc(initials(name))}</span>`;
+}
+// Photos and receipts store a full date and time. Older ones only had a time.
+function whenText(ts){
+  const d=new Date(ts);
+  return isNaN(d) ? String(ts||'') : d.toLocaleString('en-AU',{timeZone:'Australia/Melbourne',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
 }
 function stars(n){ let h=''; for(let i=1;i<=5;i++) h+=`<span class="${i<=n?'':'off'}">★</span>`; return `<span class="stars">${h}</span>`; }
 
@@ -129,39 +120,200 @@ function sbadge(status){
 
 // ─── 2. STORAGE ───────────────────────────────────────────────────────────────
 
-async function sbUpload(path, file){
-  const {error} = await _sb.storage.from('uploads').upload(path, file, {upsert:true});
-  if(error) throw error;
-  const {data} = _sb.storage.from('uploads').getPublicUrl(path);
-  return data.publicUrl;
-}
+const TABLES = ['clients','sites','employees','shifts','jobs','empinvoices'];
 
-const Store = {
-  all(k){ return db[k]||[]; },
-  save(k, arr){
-    db[k] = arr;
-    _sb.from(k).upsert(arr).then(({error})=>{ if(error) console.error('save',k,error); });
-  },
-  add(k, item){
-    if(!db[k]) db[k]=[];
-    db[k].push(item);
-    _sb.from(k).insert(item).then(({error})=>{ if(error) console.error('add',k,error); });
-    return item;
-  },
-  update(k, id, patch){
-    db[k] = (db[k]||[]).map(x=>x.id===id?{...x,...patch}:x);
-    _sb.from(k).update(patch).eq('id',id).then(({error})=>{ if(error) console.error('update',k,error); });
-    return db[k].find(x=>x.id===id);
-  },
-  remove(k, id){
-    db[k] = (db[k]||[]).filter(x=>x.id!==id);
-    _sb.from(k).delete().eq('id',id).then(({error})=>{ if(error) console.error('remove',k,error); });
+// Private details live in separate tables that only some roles can read.
+// The app works with one combined record, so loading joins them and saving splits them.
+const DETAILS = {
+  clients:   {client_private:   'legal address contact phone email c1name c1phone c1email c2name c2phone c2email since'},
+  sites:     {site_private:     'billing budget chargeRate payRate contractStart'},
+  shifts:    {shift_private:    'chargeRate chargeRateType payRate payRateType'},
+  employees: {
+    employee_pay:     'payRate payRateType superEligible',
+    employee_private: 'email address entity abn abnVerified since passport passportFile passportPath ecName ecRel ecPhone pli pliRef policeCheck policeRef whiteCard whiteCardRef wwcCheck wwcRef workCover workCoverRef labourHireLicence labourHireLicenceRef forkliftLicence forkliftLicenceRef bankName bankAcctName bsb acctNo notes docs attachments',
   },
 };
+// What a record looks like when the signed-in person may not see its private details.
+const HIDDEN = {
+  sites:     {billing:'', budget:0, chargeRate:0, payRate:0},
+  shifts:    {chargeRate:0, chargeRateType:'hourly', payRate:0, payRateType:'hourly'},
+  employees: {payRate:0, payRateType:'hourly'},
+};
+// The database stores "nothing" as null in these columns; the forms use an empty string.
+const BLANK_IS_NULL = new Set(('assignedTo supervisor date staffCount staffCategory daysPerWeek contractStart clockIn breakStart breakEnd clockOut '
+  +'numPeople invoiceAmount cashAdvance cashAdvanceDate payDate uploadedAt').split(' '));
+const TIMES = new Set(['startTime','endTime','clockIn','breakStart','breakEnd','clockOut']);
+
+function toDb(rec){
+  return Object.fromEntries(Object.entries(rec).map(([k,v])=>[k, BLANK_IS_NULL.has(k)&&v===''?null:v]));
+}
+function fromDb(table, rec){
+  const out={};
+  for(const [k,v] of Object.entries(rec)){
+    if(v===null && BLANK_IS_NULL.has(k)) out[k]='';
+    else out[k] = TIMES.has(k)&&v ? v.slice(0,5) : v;
+  }
+  if(table==='jobs'){
+    // workers can write these lists, so do not trust ids that end up inside the page
+    out.scope=(out.scope||[]).map(x=>({text:String(x.text??''), done:!!x.done, id:/^[\w-]{1,64}$/.test(x.id)?x.id:uid()}));
+    if(out.feedback) out.feedback={...out.feedback, rating:Number(out.feedback.rating)||0};
+  }
+  return out;
+}
+
+// Supabase returns at most 1,000 rows per request, so read in pages.
+async function fetchAll(table){
+  const rows=[];
+  for(;;){
+    const {data,error}=await _sb.from(table).select('*').order('id').range(rows.length, rows.length+999);
+    if(error) throw error;
+    rows.push(...data);
+    if(data.length<1000) return rows;
+  }
+}
+const joinRows = (table, [main,...details]) => {
+  const byId=details.map(rows=>new Map(rows.map(x=>[x.id,x])));
+  return main.map(x=>fromDb(table, Object.assign({}, HIDDEN[table], ...byId.map(m=>m.get(x.id)), x)));
+};
+const withDetails = table => [table,...Object.keys(DETAILS[table]||{})];
+async function loadTable(table){ db[table]=joinRows(table, await Promise.all(withDetails(table).map(fetchAll))); }
+// Loads only the records that changed. A record that no longer comes back was deleted or is not ours to see.
+async function loadRows(table, ids){
+  const fresh=new Map(joinRows(table, await Promise.all(withDetails(table).map(async t=>{
+    const {data,error}=await _sb.from(t).select('*').in('id',ids);
+    if(error) throw error;
+    return data;
+  }))).map(x=>[x.id,x]));
+  const gone=new Set(ids), kept=[];
+  db[table].forEach(x=>{ if(!gone.has(x.id)) kept.push(x); else if(fresh.has(x.id)){ kept.push(fresh.get(x.id)); fresh.delete(x.id); } });
+  db[table]=[...kept,...fresh.values()];
+}
+function errorText(e){
+  const m=String(e?.message||e||'');
+  if(/row-level security|permission denied/i.test(m) || e?.code==='PGRST116') return 'You do not have permission to do that.';
+  if(/jwt|not authenticated/i.test(m)) return 'Your sign-in has expired. Please sign in again.';
+  if(/timed out|timeout|abort/i.test(m)) return 'The connection is too slow. Refresh the page to check whether it was saved.';
+  if(/fetch|network/i.test(m)) return 'No connection. Your change was not saved.';
+  if(/mime type/i.test(m)) return 'That file type is not allowed.';
+  if(/maximum allowed size/i.test(m)) return 'That file is too large (10 MB limit).';
+  if(e?.code==='23503') return 'It is still linked to other records, so it cannot be deleted.';
+  if(e?.code==='23505') return 'That record already exists. Refresh the page and try again.';
+  if(/violates|invalid input/i.test(m)) return 'Some details are missing or not valid.';
+  return m || 'Something went wrong.';
+}
+// Runs a save. Shows the message only once it has really been saved; otherwise says why not.
+// The screen ignores clicks meanwhile, so a double click cannot save twice.
+let saving=0;
+function setSaving(n){ saving+=n; setInert(); }
+function setInert(){
+  el('modalRoot').inert=saving>0;
+  el('appShell').inert=saving>0 || !!el('modalRoot').firstElementChild; // nothing behind an open window can be used
+}
+async function attempt(work, okMsg){
+  if(saving) return null;
+  setSaving(1);
+  try{ const out=await work(); if(okMsg) toast(okMsg); return out===undefined?true:out; }
+  catch(e){ console.error(e); toast('Not saved: '+errorText(e), true); return null; }
+  finally{ setSaving(-1); }
+}
+
+// Every method waits for the database, and throws if the change was refused.
+const Store = {
+  split(table, patch){
+    const main={...patch}, details=[];
+    for(const [name,cols] of Object.entries(DETAILS[table]||{})){
+      const part={};
+      cols.split(' ').forEach(c=>{ if(c in main){ part[c]=main[c]; delete main[c]; } });
+      if(Object.keys(part).length) details.push([name,part]);
+    }
+    return {main,details};
+  },
+  async patchRow(table, id, patch){
+    const {data,error}=await _sb.from(table).update(toDb(patch)).eq('id',id).select();
+    if(error) throw error;
+    if(!data.length) throw new Error('permission denied'); // the rules matched no row
+    return data[0];
+  },
+  put(table, rec){
+    const old=(db[table]||[]).find(x=>x.id===rec.id);
+    const next=fromDb(table, {...HIDDEN[table], ...old, ...rec});
+    db[table]=old ? db[table].map(x=>x.id===rec.id?next:x) : [...(db[table]||[]), next];
+    return next;
+  },
+  async add(table, item){
+    const {main,details}=Store.split(table,item);
+    const {data,error}=await _sb.from(table).insert(toDb(main)).select();
+    if(error) throw error;
+    try{
+      const parts=await Promise.all(details.map(([name,part])=>Store.patchRow(name,item.id,part)));
+      return Store.put(table, Object.assign({}, ...parts, data[0]));
+    }catch(e){
+      await _sb.from(table).delete().eq('id',item.id); // do not leave half a record behind
+      throw e;
+    }
+  },
+  async update(table, id, patch){
+    const {main,details}=Store.split(table,patch);
+    const parts=[];
+    try{
+      for(const [name,part] of details) parts.push(await Store.patchRow(name,id,part));
+      if(Object.keys(main).length) parts.push(await Store.patchRow(table,id,main));
+    }catch(e){
+      if(parts.length) await loadTable(table).catch(()=>{}); // part was saved: show what is really stored
+      throw e;
+    }
+    return Store.put(table, Object.assign({}, ...parts));
+  },
+  async remove(table, id){
+    const {data,error}=await _sb.from(table).delete().eq('id',id).select('id');
+    if(error) throw error;
+    if(!data.length) throw new Error('permission denied');
+    db[table]=db[table].filter(x=>x.id!==id);
+  },
+  // A job is only stored once someone does something with it, not when it is opened.
+  async saveJob(id, patch){
+    if(!drafts[id]) return Store.update('jobs',id,patch);
+    const saved=await Store.add('jobs',{...drafts[id],...patch});
+    delete drafts[id];
+    return saved;
+  },
+};
+
+// ── Files: private, opened through links that expire ──
+async function sbUpload(folder, file){
+  const safe=file.name.normalize('NFKD').replace(/[^\w.-]+/g,'_').slice(-80);
+  const path=`${folder}/${Date.now()}_${uid().slice(0,8)}_${safe}`;
+  const {error}=await _sb.storage.from('uploads').upload(path, file, {contentType:file.type||undefined});
+  if(error) throw error;
+  return path;
+}
+const signed={}; // path → {url, until}
+async function fileUrl(path){
+  if(signed[path]?.until>Date.now()) return signed[path].url;
+  const {data,error}=await _sb.storage.from('uploads').createSignedUrl(path,3600);
+  if(error) throw error;
+  signed[path]={url:data.signedUrl, until:Date.now()+50*60*1000};
+  return data.signedUrl;
+}
+// Called after the record is saved. A file that cannot be deleted stays private, so it is only logged.
+async function deleteFiles(paths){
+  const list=paths.filter(Boolean);
+  if(!list.length) return;
+  const {error}=await _sb.storage.from('uploads').remove(list);
+  if(error) console.error('delete files',error);
+}
+async function openFile(path){
+  if(!path){ toast('No file uploaded yet.'); return; }
+  const w=window.open('','_blank'); // opened now, or the browser blocks it as a pop-up
+  try{ const url=await fileUrl(path); if(w){ w.openedFrom=null; w.location.href=url; } else window.location.href=url; }
+  catch(e){ w?.close(); console.error(e); toast('Could not open the file: '+errorText(e), true); }
+}
 
 // ─── 3. DB (live data) ───────────────────────────────────────────────────────
 
 const db = {};
+const drafts = {}; // jobs opened but not yet stored
+let auth = null;   // {id, name, role, employeeId} of the signed-in person, from the database
 function loadDB(){
   if(!db.clients)    db.clients    = [];
   if(!db.sites)      db.sites      = [];
@@ -178,7 +330,7 @@ function loadDB(){
 const S = {
   view:      'dashboard',
   role:      'manager',
-  fieldEmp:  'e1',
+  fieldEmp:  '',
   supEmp:    '',
   calView:   'regular',
   calClient: '',
@@ -188,6 +340,7 @@ const S = {
   payMonth:  new Date(NOW.getFullYear(), NOW.getMonth(), 1),
   invMonth:  new Date(NOW.getFullYear(), NOW.getMonth(), 1),
   weekOff:   0,
+  jobsShown: 50,
   modal:     null,
   filters:   {q:'', status:'', site:'', emp:''},
 };
@@ -198,29 +351,27 @@ const getClient   = id => db.clients.find(x=>x.id===id);
 const getSite     = id => db.sites.find(x=>x.id===id);
 const getEmployee = id => db.employees.find(x=>x.id===id);
 const getShift    = id => db.shifts.find(x=>x.id===id);
-const getJob      = id => db.jobs.find(x=>x.id===id);
+const getJob      = id => db.jobs.find(x=>x.id===id) || drafts[id];
 const clientOf    = siteId => { const s=getSite(siteId); return s?getClient(s.clientId):null; };
 
 function shiftsForSite(siteId){ return db.shifts.filter(s=>s.siteId===siteId); }
 function shiftsForEmp(empId)  { return db.shifts.filter(s=>s.assignedTo===empId); }
 
 function calEventsForDate(date, calView='all'){
-  const dow = date.getDay();
-  const ds  = toDateStr(date);
+  const ds = toDateStr(date);
   return db.shifts
-    .filter(s=>s.status==='active')
-    .filter(s=> calView==='regular' ? s.type==='recurring' :
-                calView==='adhoc'   ? s.type==='oneoff'    : true)
-    .filter(s=> s.type==='recurring' ? s.days.includes(dow) : s.date===ds)
-    .filter(s=> !S.calClient || getSite(s.siteId)?.clientId===S.calClient)
+    .filter(s=>s.status==='active' && worksOn(s,date))
+    // the type and company filters belong to the calendar only
+    .filter(s=> calView==='all' || (s.type==='oneoff')===(calView==='adhoc') && (!S.calClient || getSite(s.siteId)?.clientId===S.calClient))
     .filter(s=> S.role!=='supervisor' || getSite(s.siteId)?.supervisor===S.supEmp)
     .map(s=>{
       const job = db.jobs.find(j=>j.shiftId===s.id && j.date===ds);
-      return {shift:s, job, date, ds};
+      // a job can be given to someone else for one day
+      return {shift:s, job, date, ds, workerId:job?job.assignedTo:s.assignedTo};
     });
 }
 
-function getOrCreateJob(shiftId, ds){
+function getOrDraftJob(shiftId, ds){
   let j = db.jobs.find(x=>x.shiftId===shiftId && x.date===ds);
   if(!j){
     const sh = getShift(shiftId);
@@ -246,62 +397,42 @@ function getOrCreateJob(shiftId, ds){
       breakEnd: '',
       clockOut: '',
     };
-    Store.add('jobs', j);
+    Object.keys(drafts).forEach(k=>delete drafts[k]); // always start from the shift as it is now
+    drafts[j.id] = j;
   }
   return j;
 }
 
-function jobDispStatus(job, shift, emp){
-  if(!job) return 'scheduled';
-  if(job.leaveType==='rdo') return 'rdo';
-  if(job.leaveType==='public_holiday') return 'public_holiday';
-  if(job.status==='completed') return 'completed';
-  if(job.status==='in_progress') return 'in_progress';
-  if(emp && emp.status==='sick') return 'sick';
-  // check overdue
-  if(shift){
-    const due = new Date(job.date);
-    const[eh,em]=shift.endTime.split(':').map(Number);
-    due.setHours(eh,em,0,0);
-    if(due < NOW) return 'overdue';
-  }
-  return 'scheduled';
+function jobDispStatus(job, shift, emp, ds=job?.date){
+  return shift ? statusOf(job, shift, getSite(shift.siteId), emp, parseDate(ds), NOW) : job?.status||'scheduled';
 }
 
-function monthRevenue(d){
-  return db.shifts
-    .filter(s=>s.status==='active')
-    .reduce((sum,s)=>{
-      const hrs = timeDiffHrs(s.startTime, s.endTime);
-      let days=0;
-      for(let dd=1; dd<=31; dd++){
-        const dt=new Date(d.getFullYear(),d.getMonth(),dd);
-        if(dt.getMonth()!==d.getMonth()) break;
-        if(s.days.includes(dt.getDay())) days++;
-      }
-      return sum + hrs * days * s.chargeRate;
-    }, 0);
+// Planned revenue and cost for a month. Every page uses this, so the figures agree.
+function planFor(shiftList, d){
+  const jobs = new Map(db.jobs.map(j=>[j.shiftId+j.date,j])), jobOn=(id,ds)=>jobs.get(id+ds);
+  const lines = shiftList.filter(s=>s.status==='active').map(shift=>{
+    const site=getSite(shift.siteId);
+    return {shift, site, ...planShift(shift,site,getEmployee(shift.assignedTo),d.getFullYear(),d.getMonth(),jobOn)};
+  }).filter(l=>l.visits);
+  const sum=k=>lines.reduce((t,l)=>t+l[k],0);
+  return {lines, revenue:sum('revenue'), cost:sum('cost')};
 }
-function monthCost(d){
-  return db.shifts
-    .filter(s=>s.status==='active')
-    .reduce((sum,s)=>{
-      const hrs = timeDiffHrs(s.startTime, s.endTime);
-      let days=0;
-      for(let dd=1; dd<=31; dd++){
-        const dt=new Date(d.getFullYear(),d.getMonth(),dd);
-        if(dt.getMonth()!==d.getMonth()) break;
-        if(s.days.includes(dt.getDay())) days++;
-      }
-      return sum + hrs * days * s.payRate;
-    }, 0);
-}
+const planForClient = (id, d) => planFor(db.shifts.filter(s=>getSite(s.siteId)?.clientId===id), d);
+const dayNames = sh => sh.type==='oneoff' ? sh.date : (sh.days||[]).map(d=>DAYS[d]).join(', ');
+const statusBadge = e => e.status==='sick' ? '<span class="badge b-purple"><span class="dot"></span>Sick leave</span>'
+  : e.status==='inactive' ? '<span class="badge b-slate"><span class="dot"></span>Inactive</span>' : '<span class="badge b-green"><span class="dot"></span>Active</span>';
+const payRateLabel = e => `$${e.payRate}${e.payRateType==='job'?'/job':'/h'}`;
+const PERIOD_LABEL = `${PAY_PERIOD.from}–${PAY_PERIOD.to}`;
 
 // ─── 7. RENDER ENGINE ────────────────────────────────────────────────────────
 
+// How to find the same control again after the page is redrawn
+let shownModal=null, lastFocus=null, openedFrom=null, formEdited=false;
+const focusKey = n => n.id ? '#'+CSS.escape(n.id) : n.getAttribute('onclick') ? `[onclick="${CSS.escape(n.getAttribute('onclick'))}"]` : null;
+const refocus = key => { if(key) document.querySelector(key)?.focus({preventScroll:true}); };
+
 function render(){
-  // show login if not authenticated (session-based — clears on tab close)
-  const auth = JSON.parse(sessionStorage.getItem('cc_auth')||'null');
+  NOW = melbourneNow();
   if(!auth){
     el('loginScreen').style.display='flex';
     el('appShell').style.display='none';
@@ -310,13 +441,33 @@ function render(){
   el('loginScreen').style.display='none';
   el('appShell').style.display='flex';
 
+  // workers and supervisors only have their own screen
+  if(auth.role!=='manager'){ S.role=auth.role; S.view=auth.role==='field'?'field':'calendar'; }
   paintSidebar(auth);
   const views = {
     dashboard, calendar, jobs, clients, sites, shifts, employees, payroll, invoices, report, field,
   };
   el('root').innerHTML = `<div class="wrap">${(views[S.view]||dashboard)()}</div>`;
+  const before=el('modalRoot').querySelector('.modal'), scrolled=before?.scrollTop, sameWindow=before && shownModal===S.modal;
   el('modalRoot').innerHTML = S.modal ? S.modal() : '';
+  shownModal = S.modal;
+  if(!sameWindow) formEdited=false;
   bindAll();
+  setInert();
+  const win=el('modalRoot').querySelector('.modal');
+  if(win){
+    if(!before) openedFrom=lastFocus;
+    if(sameWindow){ win.scrollTop=scrolled; refocus(lastFocus); }
+    if(!win.contains(document.activeElement)) win.focus({preventScroll:true});
+  } else if(before) refocus(openedFrom);
+  else if(document.activeElement===document.body) refocus(lastFocus);
+}
+
+// Who a manager can preview. Supervisors look after a site; everyone else is a worker, and so is a supervisor who also has shifts.
+function previewPeople(role){
+  const supervises=e=>db.sites.some(s=>s.supervisor===e.id);
+  const hasShifts=e=>db.shifts.some(s=>s.assignedTo===e.id) || db.jobs.some(j=>j.assignedTo===e.id);
+  return db.employees.filter(e=> role==='supervisor' ? supervises(e) : !supervises(e)||hasShifts(e));
 }
 
 function paintSidebar(auth){
@@ -327,18 +478,17 @@ function paintSidebar(auth){
   document.querySelectorAll('#roleSeg button').forEach(b=>b.classList.toggle('on',b.dataset.role===S.role));
   // field user picker
   const up=el('userPick');
-  if(S.role==='field'){
-    if(!db.employees.some(e=>e.id===S.fieldEmp) && db.employees.length) S.fieldEmp = db.employees[0].id;
+  if(auth.role!=='manager'){
+    S.fieldEmp=S.supEmp=auth.employeeId;
+    up.style.display='none';
+  } else if(S.role==='field' || S.role==='supervisor'){
+    const field=S.role==='field', key=field?'fieldEmp':'supEmp', list=previewPeople(S.role);
+    if(!list.some(e=>e.id===S[key])) S[key]=list[0]?.id||'';
     up.style.display='block';
-    up.innerHTML=`<select onchange="app.setFieldEmp(this.value)">
-        ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.fieldEmp?'selected':''}>${esc(e.name)}${e.status==='sick'?' (sick)':''}</option>`).join('')}
-      </select>`;
-  } else if(S.role==='supervisor'){
-    if(!db.employees.some(e=>e.id===S.supEmp) && db.employees.length) S.supEmp = db.employees[0].id;
-    up.style.display='block';
-    up.innerHTML=`<select onchange="app.setSupEmp(this.value)">
-        ${db.employees.map(e=>`<option value="${e.id}" ${e.id===S.supEmp?'selected':''}>${esc(e.name)}</option>`).join('')}
-      </select>`;
+    up.innerHTML = list.length ? `<label for="viewingAs">Viewing as</label>
+      <select id="viewingAs" onchange="app.${field?'setFieldEmp':'setSupEmp'}(this.value)">
+        ${list.map(e=>`<option value="${e.id}" ${e.id===S[key]?'selected':''}>${esc(e.name)}${e.status==='sick'?' (sick)':''}</option>`).join('')}
+      </select>` : `<div class="s">${field?'No workers yet.':'No site has a supervisor yet.'}</div>`;
   } else { up.style.display='none'; }
   // nav items (sidebar)
   const NAV_ICONS = {
@@ -361,7 +511,7 @@ function paintSidebar(auth){
       ['clients','Clients'],['sites','Sites'],['shifts','Shifts'],
       ['employees','Employees'],['payroll','Payroll'],['invoices','Invoices'],['report','Report'],
     ];
-    nav.innerHTML=items.map(([k,l])=>`<button class="${S.view===k?'on':''}" onclick="app.go('${k}')">
+    nav.innerHTML=items.map(([k,l])=>`<button class="${S.view===k?'on':''}" ${S.view===k?'aria-current="page"':''} onclick="app.go('${k}')">
       <span class="nav-icon">${NAV_ICONS[k]}</span>${l}
     </button>`).join('');
   } else { nav.style.display='none'; }
@@ -369,17 +519,48 @@ function paintSidebar(auth){
   const sbUser=el('sbUser');
   if(auth && sbUser){
     sbUser.innerHTML=`${av(auth.name, null,'av-sm')}
-      <div><div class="sb-name">${esc(auth.name)}</div><div class="sb-role">${auth.role==='manager'?'Manager':'Field Worker'}</div></div>`;
+      <div><div class="sb-name">${esc(auth.name)}</div><div class="sb-role">${{manager:'Manager',supervisor:'Supervisor',field:'Field Worker'}[auth.role]}</div></div>`;
   }
 }
 
-// keep old name as alias so nothing else breaks
-const paintTop = () => { const auth=JSON.parse(sessionStorage.getItem('cc_auth')||'null'); if(auth) paintSidebar(auth); };
+// Names and keyboard use for controls that are written as plain markup
+function describe(){
+  document.querySelectorAll('[onclick]:not(button,a,input,select,label,.overlay)').forEach(n=>{
+    if(!n.hasAttribute('tabindex')) n.tabIndex=0;
+    if(n.tagName!=='TR' && !n.hasAttribute('role') && !n.querySelector('button,a,input,select')) n.setAttribute('role','button');
+  });
+  document.querySelectorAll('.field').forEach((f,i)=>{
+    const label=f.querySelector('label:not([for]):not(.uploader)'), c=f.querySelector('input,select,textarea');
+    if(label && c && !label.contains(c) && !c.closest('label')){ c.id ||= 'fld_'+i; label.htmlFor=c.id; }
+  });
+  document.querySelectorAll('input,select,textarea').forEach(c=>{
+    if(!c.labels?.length && !c.hasAttribute('aria-label') && c.placeholder) c.setAttribute('aria-label',c.placeholder);
+  });
+  document.querySelectorAll('button').forEach(b=>{
+    const name={'‹':'Previous','›':'Next','×':'Close'}[b.textContent.trim()];
+    if(name && !b.hasAttribute('aria-label')) b.setAttribute('aria-label',name);
+  });
+  document.querySelectorAll('.day-btn,.seg button').forEach(b=>b.setAttribute('aria-pressed',b.classList.contains('on')));
+  const win=el('modalRoot').querySelector('.modal'), title=win?.querySelector('h1,h2,h3,.mhd b,.mhd div div div');
+  if(win) win.setAttribute('aria-label',title?.textContent.trim()||'Details');
+}
 
 function bindAll(){
+  describe();
+  // column titles for the card layout that tables use on phones
+  document.querySelectorAll('.tbl-wrap table').forEach(t=>{
+    const titles=[...t.querySelectorAll('thead th')].map(h=>h.textContent.trim());
+    t.querySelectorAll('tbody tr,tfoot tr').forEach(tr=>{
+      let col=0;
+      [...tr.cells].forEach(td=>{ if(td.colSpan===1 && titles[col]) td.dataset.l=titles[col]; col+=td.colSpan; });
+    });
+  });
+  document.querySelectorAll('img[data-path]').forEach(img=>{
+    fileUrl(img.dataset.path).then(u=>{ img.src=u; }).catch(()=>{ img.alt='Photo unavailable'; });
+  });
   // day-btn toggles inside forms (modal)
   document.querySelectorAll('.day-btn').forEach(b=>{
-    b.onclick=()=>{ b.classList.toggle('on'); calcShiftProfit(); };
+    b.onclick=()=>{ b.setAttribute('aria-pressed',b.classList.toggle('on')); calcShiftProfit(); };
   });
 }
 
@@ -388,16 +569,21 @@ function bindAll(){
 /* ── Dashboard ── */
 function dashboard(){
   const todayEvt = calEventsForDate(NOW);
-  const rev = monthRevenue(S.invMonth);
-  const cost= monthCost(S.invMonth);
+  const {revenue:rev, cost} = planFor(db.shifts, NOW);
+  // shifts in the next week whose worker is sick
+  const cover = [];
+  for(let i=0;i<7;i++) calEventsForDate(addDays(NOW,i)).forEach(ev=>{
+    const emp=getEmployee(ev.workerId);
+    if(emp?.status==='sick' && !['completed','rdo','public_holiday'].includes(jobDispStatus(ev.job,ev.shift,emp,ev.ds))) cover.push({...ev,emp});
+  });
   const sick= db.employees.filter(e=>e.status==='sick').length;
   const activeShifts = db.shifts.filter(s=>s.status==='active').length;
 
-  const todayRows = todayEvt.map(({shift,job})=>{
-    const emp  = getEmployee(shift.assignedTo);
+  const todayRows = todayEvt.map(({shift,job,workerId,ds})=>{
+    const emp  = getEmployee(workerId);
     const site = getSite(shift.siteId);
     if(!site) return '';
-    const st = jobDispStatus(job, shift, emp);
+    const st = jobDispStatus(job, shift, emp, ds);
     return `<div class="row clk" onclick="app.openEvent('${shift.id}','${toDateStr(NOW)}')">
       ${emp ? av(emp.name, emp.color, 'av-sm') : av('Unassigned', '#94a3b8', 'av-sm')}
       <div class="grow">
@@ -427,10 +613,14 @@ function dashboard(){
   return `
   <h1 class="page-title">Operations dashboard</h1>
   <p class="page-sub">${fmtD(NOW)} · ${todayEvt.length} shifts scheduled today</p>
+  ${cover.length?`<div class="card" style="border-color:var(--red)"><div class="hd" style="color:var(--red)">Needs cover: ${cover.length} shift${cover.length>1?'s':''} in the next 7 days</div><div class="bd">
+    ${cover.map(({shift,date,emp})=>`<div class="row"><div class="grow"><div class="t">${fmtD(date)} · ${esc(shift.name)}</div><div class="s">${esc(getSite(shift.siteId)?.name||'')} · ${fmtT(shift.startTime)}–${fmtT(shift.endTime)} · ${esc(emp.name)} is sick</div></div>
+      <button class="btn sm primary" onclick="app.openDay(${date.getFullYear()},${date.getMonth()},${date.getDate()},'all')">Arrange cover</button></div>`).join('')}
+  </div></div>`:''}
   <div class="grid kpis" style="margin-bottom:14px">
-    <div class="kpi"><div class="lbl">Monthly revenue</div><div class="val">${money(rev)}</div><div class="sub">ex-GST · ${monthName(S.invMonth)}</div></div>
-    <div class="kpi"><div class="lbl">Subcontractor cost</div><div class="val">${money(cost)}</div><div class="sub">payroll this month</div></div>
-    <div class="kpi"><div class="lbl">Gross profit</div><div class="val">${money(rev-cost)}</div><div class="sub">${rev?Math.round((rev-cost)/rev*100):0}% margin</div></div>
+    <div class="kpi"><div class="lbl">Planned revenue</div><div class="val">${money0(rev)}</div><div class="sub">ex-GST · ${monthName(NOW)}</div></div>
+    <div class="kpi"><div class="lbl">Planned cost</div><div class="val">${money0(cost)}</div><div class="sub">wages and super</div></div>
+    <div class="kpi"><div class="lbl">Planned profit</div><div class="val">${money0(rev-cost)}</div><div class="sub">${rev?Math.round((rev-cost)/rev*100):0}% margin</div></div>
     <div class="kpi"><div class="lbl">Active shifts</div><div class="val">${activeShifts}</div><div class="sub">across ${db.sites.length} sites</div></div>
     <div class="kpi ${sick?'attn':''}"><div class="lbl">On sick leave</div><div class="val" ${sick?'style="color:var(--red)"':''}>${sick}</div><div class="sub">${db.employees.filter(e=>e.status==='active').length} active workers</div></div>
     <div class="kpi"><div class="lbl">Clients</div><div class="val">${db.clients.length}</div><div class="sub">${db.sites.length} sites total</div></div>
@@ -455,7 +645,7 @@ function dashboard(){
         <tbody>${db.clients.map(c=>`<tr class="clk" onclick="app.openClient('${c.id}')">
           <td><b>${esc(c.name)}</b><div class="s">${esc(c.contact)}</div></td>
           <td class="num">${db.sites.filter(s=>s.clientId===c.id).length}</td>
-          <td><span class="badge b-green"><span class="dot"></span>Active</span></td>
+          <td>${statusBadge(c)}</td>
         </tr>`).join('')}</tbody>
       </table></div>
     </div>
@@ -471,8 +661,8 @@ function dashboard(){
         <thead><tr><th>Name</th><th>Rate</th><th>Status</th></tr></thead>
         <tbody>${db.employees.map(e=>`<tr class="clk" onclick="app.openEmployee('${e.id}')">
           <td><div style="display:flex;align-items:center;gap:8px">${av(e.name,e.color,'av-sm')}<div><b>${esc(e.name)}</b><div class="s">${esc(e.position)}</div></div></div></td>
-          <td class="num">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</td>
-          <td>${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}</td>
+          <td class="num">${payRateLabel(e)}</td>
+          <td>${statusBadge(e)}</td>
         </tr>`).join('')}</tbody>
       </table></div>
     </div>
@@ -493,16 +683,16 @@ function calendar(){
     const isToday = sameDay(cd,NOW);
     const ph = publicHolidayName(cd);
     const evts = calEventsForDate(cd, S.calView);
-    const chips= evts.slice(0,3).map(({shift,job})=>{
-      const emp=getEmployee(shift.assignedTo);
-      const st=jobDispStatus(job,shift,emp);
+    const chips= evts.slice(0,3).map(({shift,job,workerId,ds})=>{
+      const emp=getEmployee(workerId);
+      const st=jobDispStatus(job,shift,emp,ds);
       const dotColor = st==='completed'?'var(--green)':st==='overdue'?'var(--red)':st==='in_progress'?'var(--amber)':st==='sick'?'var(--purple)':st==='rdo'?'var(--blue)':st==='public_holiday'?'var(--red)':(emp?emp.color:'#94a3b8');
       return `<div class="cal-chip" title="${esc(shift.name)} · ${emp?esc(emp.name):'Unassigned'}"><span class="cd" style="background:${dotColor}"></span><span style="overflow:hidden;text-overflow:ellipsis">${esc(getSite(shift.siteId)?.name||'')} ${fmtT(shift.startTime)}</span></div>`;
     }).join('');
     const more = evts.length>3?`<div class="cal-more">+${evts.length-3} more</div>`:'';
     const dateNumHtml = isToday?`<span class="today-num">${cd.getDate()}</span>`:`<span>${cd.getDate()}</span>`;
     cells+=`<div class="cal-cell ${other?'other':''} ${isToday?'today':''} ${ph?'holiday':''} ${(!other&&evts.length)?'has':''}" ${(!other&&evts.length)?`onclick="app.openDay(${cd.getFullYear()},${cd.getMonth()},${cd.getDate()})"`:''} ${ph?`title="${esc(ph)}"`:''}>
-      <div class="cal-date">${dateNumHtml}${evts.length&&!other?`<span class="cnt">${evts.length}</span>`:''}</div>
+      <div class="cal-date">${other?'':`<span class="sr">${fmtD(cd)}, ${evts.length} shift${evts.length===1?'':'s'}. </span>`}${dateNumHtml}${evts.length&&!other?`<span class="cnt">${evts.length}</span>`:''}</div>
       ${ph&&!other?`<div class="holiday-flag">🎌 ${esc(ph)}</div>`:''}
       ${chips}${more}
     </div>`;
@@ -518,7 +708,7 @@ function calendar(){
     : 'Showing one-off jobs · click any day to open';
 
   const clientFilter = `
-      <select class="cal-view-sel" onchange="app.setCalClient(this.value)">
+      <select class="cal-view-sel" aria-label="Company" onchange="app.setCalClient(this.value)">
         <option value="">All companies</option>
         ${db.clients.map(c=>`<option value="${c.id}" ${S.calClient===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}
       </select>`;
@@ -529,7 +719,7 @@ function calendar(){
   <div class="calhead no-print">
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <h1 class="page-title" style="margin:0">${calViewLabel}</h1>
-      <select class="cal-view-sel" onchange="app.setCalView(this.value)">
+      <select class="cal-view-sel" aria-label="Calendar type" onchange="app.setCalView(this.value)">
         <option value="regular" ${S.calView==='regular'?'selected':''}>Regular – Recurring Ongoing</option>
         <option value="adhoc"   ${S.calView==='adhoc'  ?'selected':''}>Ad Hoc – One-off Jobs</option>
       </select>
@@ -547,7 +737,7 @@ function calendar(){
       <button onclick="app.calNav(1)">›</button>
     </div>
     <button class="btn no-print" onclick="app.calToday()">Today</button>
-    <button class="btn primary no-print" onclick="app.newShift()">+ Shift</button>
+    ${S.role==='manager'?'<button class="btn primary no-print" onclick="app.newShift()">+ Shift</button>':''}
   </div>
   <p class="page-sub">${calSubtitle}</p>
   ${showTable ? adHocSpreadsheet(m) : `
@@ -566,28 +756,30 @@ function calendar(){
 function adHocSpreadsheet(m){
   const rows = db.shifts
     .filter(s=>s.type==='oneoff' && s.status==='active')
+    .filter(s=> S.role!=='supervisor' || getSite(s.siteId)?.supervisor===S.supEmp)
     .filter(s=> !S.calClient || getSite(s.siteId)?.clientId===S.calClient)
     .filter(s=> s.date && s.date.slice(0,7)===`${m.getFullYear()}-${pad(m.getMonth()+1)}`)
     .sort((a,b)=>(a.date||'').localeCompare(b.date||''));
 
+  const mgr = S.role==='manager';
   return `
   <div class="card">
     <div class="tbl-wrap"><table>
       <thead><tr>
-        <th>Date</th><th>Job address</th><th>Budget</th><th>Job description</th>
-        <th>Staff</th><th>In / Out</th><th>Rate</th><th>Category</th><th>Worker</th>
+        <th>Date</th><th>Job address</th>${mgr?'<th>Budget</th>':''}<th>Job description</th>
+        <th>Staff</th><th>In / Out</th>${mgr?'<th>Rate</th>':''}<th>Category</th><th>Worker</th>
       </tr></thead>
       <tbody>${rows.length ? rows.map(s=>{
         const site=getSite(s.siteId), emp=getEmployee(s.assignedTo);
         const desc=(s.scope||[]).join('; ');
-        return `<tr class="clk" onclick="app.editShift('${s.id}')">
+        return `<tr class="clk" onclick="${mgr?`app.editShift('${s.id}')`:`app.openEvent('${s.id}','${s.date}')`}">
           <td>${esc(s.date||'—')}</td>
           <td>${esc(site?.address||'—')}</td>
-          <td class="num">${site?money(site.budget):'—'}</td>
+          ${mgr?`<td class="num">${site?money(site.budget):'—'}</td>`:''}
           <td class="muted">${esc(desc||'—')}</td>
           <td class="num">${esc(s.staffCount||1)}</td>
           <td>${fmtT(s.startTime)}–${fmtT(s.endTime)}</td>
-          <td class="num">$${s.chargeRate}${rateUnitLabel(s.chargeRateType)}</td>
+          ${mgr?`<td class="num">$${s.chargeRate}${rateUnitLabel(s.chargeRateType)}</td>`:''}
           <td>${esc(s.staffCategory||'—')}</td>
           <td>${emp?esc(emp.name):'—'}</td>
         </tr>`;
@@ -612,16 +804,16 @@ function jobs(){
   <h1 class="page-title">Jobs / work orders</h1>
   <p class="page-sub">${list.length} of ${db.jobs.length} stored jobs · recurring shifts show on the calendar</p>
   <div class="filters">
-    <input placeholder="🔍 Search…" id="jobs_search" value="${esc(f.q)}" oninput="app.filterQ(this.value)">
-    <select onchange="app.filter('status',this.value)">
+    <input aria-label="Search jobs" placeholder="🔍 Search…" id="jobs_search" value="${esc(f.q)}" oninput="app.filterQ(this.value)">
+    <select id="jobs_status" aria-label="Status" onchange="app.filter('status',this.value)">
       <option value="">All statuses</option>
       ${['scheduled','in_progress','completed','overdue','sick','rdo','public_holiday'].map(s=>`<option value="${s}" ${f.status===s?'selected':''}>${s.replace('_',' ')}</option>`).join('')}
     </select>
-    <select onchange="app.filter('site',this.value)">
+    <select id="jobs_site" aria-label="Site" onchange="app.filter('site',this.value)">
       <option value="">All sites</option>
       ${db.sites.map(s=>`<option value="${s.id}" ${f.site===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}
     </select>
-    <select onchange="app.filter('emp',this.value)">
+    <select id="jobs_emp" aria-label="Worker" onchange="app.filter('emp',this.value)">
       <option value="">All workers</option>
       ${db.employees.map(e=>`<option value="${e.id}" ${f.emp===e.id?'selected':''}>${esc(e.name)}</option>`).join('')}
     </select>
@@ -629,7 +821,7 @@ function jobs(){
   <div class="card">
     <div class="tbl-wrap"><table>
       <thead><tr><th>Shift</th><th>Site</th><th>Worker</th><th>Date</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>${list.length ? list.map(j=>{
+      <tbody>${list.length ? list.slice(0,S.jobsShown).map(j=>{
         const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
         if(!sh||!site) return '';
         const st=jobDispStatus(j,sh,emp);
@@ -643,8 +835,9 @@ function jobs(){
           <td>${sbadge(st)}</td>
           <td><button class="btn sm" onclick="event.stopPropagation();app.openJob('${j.id}')">Open</button></td>
         </tr>`;
-      }).join('') : '<tr><td colspan="7" class="empty">No jobs recorded yet. Start a job from the calendar.</td></tr>'}</tbody>
+      }).join('') : `<tr><td colspan="7" class="empty">${db.jobs.length?'No jobs match these filters.':'No jobs recorded yet. Start a job from the calendar.'}</td></tr>`}</tbody>
     </table></div>
+    ${list.length>S.jobsShown?`<div class="bd"><button class="btn block" onclick="app.moreJobs()">Show 50 more (${list.length-S.jobsShown} left)</button></div>`:''}
   </div>`;
 }
 
@@ -659,10 +852,10 @@ function clients(){
   <p class="page-sub">${db.clients.length} clients · ${db.sites.length} sites</p>
   <div class="card">
     <div class="tbl-wrap"><table>
-      <thead><tr><th>Client</th><th>Contact</th><th>Phone</th><th>Sites</th><th>Monthly rev.</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Client</th><th>Contact</th><th>Phone</th><th>Sites</th><th>Planned rev.</th><th>Actions</th></tr></thead>
       <tbody>${db.clients.map(c=>{
         const sitesC=db.sites.filter(s=>s.clientId===c.id);
-        const rev=sitesC.reduce((sum,s)=>sum+s.budget,0);
+        const rev=planForClient(c.id,NOW).revenue;
         return `<tr class="clk" onclick="app.openClient('${c.id}')">
           <td><b>${esc(c.name)}</b><div class="s muted">${esc(c.legal||'')}</div></td>
           <td>${esc(c.contact)}</td><td>${esc(c.phone)}</td>
@@ -719,13 +912,12 @@ function shifts(){
       <thead><tr><th>Shift name</th><th>Site</th><th>Days</th><th>Time</th><th>Worker</th><th>Charge rate</th><th>Pay rate</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${db.shifts.map(sh=>{
         const site=getSite(sh.siteId),emp=getEmployee(sh.assignedTo);
-        const dayNames=sh.days.map(d=>DAYS[d].slice(0,3)).join(', ');
         const hrs=timeDiffHrs(sh.startTime,sh.endTime);
         return `<tr>
           <td><b>${esc(sh.name)}</b></td>
           <td>${esc(site?.name||'—')}</td>
-          <td class="muted" style="font-size:12px">${dayNames}</td>
-          <td>${fmtT(sh.startTime)}–${fmtT(sh.endTime)} <span class="muted s">${hrs}h</span></td>
+          <td class="muted" style="font-size:12px">${dayNames(sh)}</td>
+          <td>${fmtT(sh.startTime)}–${fmtT(sh.endTime)} <span class="muted s">${fmtHrs(hrs)}h</span></td>
           <td>${emp?`<div style="display:flex;align-items:center;gap:6px">${av(emp.name,emp.color,'av-sm')}<span>${esc(emp.name.split(' ')[0])}</span></div>`:'—'}</td>
           <td class="num">$${sh.chargeRate}${rateUnitLabel(sh.chargeRateType)}</td>
           <td class="num">$${sh.payRate}${rateUnitLabel(sh.payRateType)}</td>
@@ -754,9 +946,9 @@ function employees(){
         <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color)}<div><b>${esc(e.name)}</b><div class="s">${esc(e.entity)} · ${esc(e.phone)}</div></div></div></td>
         <td>${esc(e.position)}</td>
         <td class="muted" style="font-family:monospace;font-size:12.5px">${esc(e.abn)}</td>
-        <td class="num">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</td>
+        <td class="num">${payRateLabel(e)}</td>
         <td class="muted">${esc(e.skills)}</td>
-        <td>${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick leave</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}</td>
+        <td>${statusBadge(e)}</td>
         <td><button class="btn sm" onclick="event.stopPropagation();app.editEmployee('${e.id}')">Edit</button>
             <button class="btn sm danger" onclick="event.stopPropagation();app.deleteItem('employees','${e.id}')">Del</button></td>
       </tr>`).join('')}</tbody>
@@ -765,93 +957,57 @@ function employees(){
 }
 
 /* ── Payroll helpers ── */
-function getOrCreateEmpInvoice(empId, monthStr){
-  let inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-  if(!inv){
-    inv = {id:'ei'+Date.now(), empId, month:monthStr, invoiceFile:'', invoiceUrl:'', invoiceAmount:'', cashAdvance:'', cashAdvanceDate:'', payDate:'', status:'pending', uploadedAt:''};
-    db.empinvoices.push(inv);
-  }
-  return inv;
+function saveEmpInvoice(empId, month, patch){
+  const inv = db.empinvoices.find(i=>i.empId===empId && i.month===month);
+  return inv ? Store.update('empinvoices',inv.id,patch) : Store.add('empinvoices',{id:uid(), empId, month, ...patch});
 }
+const invStatusOf = (empId, month) => db.empinvoices.find(i=>i.empId===empId && i.month===month)?.status || 'pending';
+// An approved or paid month keeps the figures stored when it was approved.
 function payrollCalc(e, yr, mo){
-  const monthStr    = `${yr}-${pad(mo+1)}`;
-  const periodStart = `${yr}-${pad(mo+1)}-01`;
-  const periodEnd   = `${yr}-${pad(mo+1)}-25`;
-
-  function jobActualHrs(j){
-    if(j.clockIn && j.clockOut) return Math.max(0, timeDiffHrs(j.clockIn,j.clockOut) - (j.breakStart&&j.breakEnd ? timeDiffHrs(j.breakStart,j.breakEnd):0));
-    return null;
-  }
-
-  // Only count completed jobs in the billing period
-  const completedJobs = db.jobs.filter(j=>
-    j.assignedTo===e.id &&
-    j.date>=periodStart && j.date<=periodEnd &&
-    j.status==='completed'
-  );
-
-  const bySite = {};
-  completedJobs.forEach(j=>{
-    const sh = getShift(j.shiftId), site = getSite(j.siteId);
-    if(!sh||!site) return;
-    const shiftHrs = timeDiffHrs(sh.startTime, sh.endTime);
-    const actual = jobActualHrs(j);
-    const hrs = actual !== null ? actual : shiftHrs;
-    if(!bySite[site.id]) bySite[site.id]={site, shift:sh, schedHrs:0, actualHrs:0, hasActual:false, jobsDone:0, jobsTotal:0};
-    bySite[site.id].schedHrs += shiftHrs;
-    bySite[site.id].actualHrs += hrs;
-    if(actual!==null) bySite[site.id].hasActual=true;
-    bySite[site.id].jobsDone++;
-    bySite[site.id].jobsTotal++;
-  });
-
-  const totalSchedHrs  = Object.values(bySite).reduce((sum,v)=>sum+v.schedHrs, 0);
-  const totalActualHrs = Object.values(bySite).reduce((sum,v)=>sum+v.actualHrs, 0);
-  const billedHrs = totalActualHrs || totalSchedHrs;
-  const gross     = billedHrs * (e.payRate||0);
-  const superAmt  = e.superEligible !== false ? gross * SUPER : 0;
-  const total     = gross + superAmt;
-  const inv       = db.empinvoices.find(i=>i.empId===e.id && i.month===monthStr) || {status:'pending',invoiceFile:'',invoiceAmount:''};
-
-  return {bySite, totalSchedHrs, totalActualHrs, billedHrs, gross, superAmt, total, inv, monthStr};
+  const monthStr = `${yr}-${pad(mo+1)}`;
+  const inv = db.empinvoices.find(i=>i.empId===e.id && i.month===monthStr) || {status:'pending',invoiceFile:'',invoiceAmount:''};
+  const locked = LOCKED.includes(inv.status) && inv.snapshot, live = payFor(e,monthStr,db.jobs,getShift,getSite);
+  // work added or corrected after approval must not go unnoticed
+  const later = locked && live.total!==locked.total ? live.total : null;
+  return {...(locked || live), outside:live.outside, locked:!!locked, later, inv, monthStr};
+}
+const LOCKED = ['approved','paid'];
+const invBadge = st => `<span class="badge ${{submitted:'b-blue',approved:'b-amber',paid:'b-green'}[st]||'b-slate'}">${st.charAt(0).toUpperCase()+st.slice(1)}</span>`;
+// Work done on days that no pay period covers
+function outsideNotice(calcs){
+  const jobs=calcs.reduce((t,c)=>t+c.outside.jobs,0), hours=calcs.reduce((t,c)=>t+c.outside.hours,0);
+  return jobs ? `<div class="note" style="margin-bottom:14px"><b>Not in any pay period:</b> ${jobs} completed job${jobs>1?'s':''} (${fmtHrs(hours)}h) after the ${PAY_PERIOD.to}th. This work is not included in the totals.</div>` : '';
 }
 
 /* ── Payroll summary list ── */
 function payroll(){
   const d = S.payMonth;
   const yr = d.getFullYear(), mo = d.getMonth();
-
-  const statusColors = {pending:'b-slate',submitted:'b-blue',approved:'b-amber',paid:'b-green'};
-
-  let grandTotal = 0;
-  const rows = db.employees.map(e=>{
-    const {total, billedHrs, inv} = payrollCalc(e, yr, mo);
-    grandTotal += total;
-    const statusLabel = (inv.status||'pending');
-    return `
-    <tr style="cursor:pointer" onclick="app.openEmpInvoice('${e.id}','${yr}','${mo}')">
-      <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color,'av-sm')}<div><b>${esc(e.name)}</b>${e.preferred?` <span style="color:var(--muted-c);font-weight:400">(${esc(e.preferred)})</span>`:''}<div class="s">${esc(e.empType||'Contractor')} · $${e.payRate}/h</div></div></div></td>
-      <td class="num">${billedHrs.toFixed(1)}h</td>
-      <td class="num">${money(total)}</td>
-      <td><span class="badge ${statusColors[statusLabel]}">${statusLabel.charAt(0).toUpperCase()+statusLabel.slice(1)}</span></td>
+  const list = db.employees.map(e=>({e, c:payrollCalc(e, yr, mo)}));
+  const rows = list.map(({e,c})=>`
+    <tr class="clk" onclick="app.openEmpInvoice('${e.id}','${yr}','${mo}')">
+      <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color,'av-sm')}<div><b>${esc(e.name)}</b>${e.preferred?` <span style="color:var(--muted-c);font-weight:400">(${esc(e.preferred)})</span>`:''}<div class="s">${esc(e.empType||'Contractor')} · ${payRateLabel(e)}</div></div></div></td>
+      <td class="num">${fmtHrs(c.hours)}h</td>
+      <td class="num">${money(c.total)}</td>
+      <td>${invBadge(c.inv.status||'pending')}${c.flags.length&&!c.locked?` <span class="badge b-amber">${c.flags.length} to check</span>`:''}${c.later!==null?' <span class="badge b-red">Changed since approval</span>':''}</td>
       <td><button class="btn sm primary" onclick="event.stopPropagation();app.openEmpInvoice('${e.id}','${yr}','${mo}')">Open Invoice</button></td>
-    </tr>`;
-  }).join('');
+    </tr>`).join('');
 
   return `
   <div class="calhead">
     <h1 class="page-title" style="margin:0">Payroll &amp; Invoices</h1>
     <div class="spacer"></div>
     <div class="seg no-print">
-      <button onclick="app.payNav(-1)">‹</button>
+      <button aria-label="Previous month" onclick="app.payNav(-1)">‹</button>
       <button class="on" style="cursor:default;min-width:140px">${monthName(d)}</button>
-      <button onclick="app.payNav(1)">›</button>
+      <button aria-label="Next month" onclick="app.payNav(1)">›</button>
     </div>
   </div>
-  <p class="page-sub">Billing period: 1–25 ${monthName(d)} · Super rate: 12% · Total payable: <b>${money(grandTotal)}</b></p>
+  <p class="page-sub">Billing period: ${PERIOD_LABEL} ${monthName(d)} · Super rate: 12% · Total payable: <b>${money(list.reduce((t,{c})=>t+c.total,0))}</b></p>
+  ${outsideNotice(list.map(x=>x.c))}
   <div class="card">
     <div class="tbl-wrap"><table>
-      <thead><tr><th>Employee</th><th>Hours</th><th>Total payable</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th>Employee</th><th>Hours</th><th>Total payable</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
   </div>`;
@@ -864,27 +1020,22 @@ function empInvoiceModal(empId, yr, mo){
   const d = new Date(yr, mo, 1);
 
   S.modal = ()=>{
-    const {bySite, totalSchedHrs, totalActualHrs, billedHrs, gross, superAmt, total, inv, monthStr} = payrollCalc(e, yr, mo);
+    const c = payrollCalc(getEmployee(empId)||e, yr, mo), {inv, monthStr, total} = c;
     const submitted = parseFloat(inv.invoiceAmount)||0;
     const diff = submitted ? Math.abs(total - submitted) : null;
     const match = diff!==null && diff<0.5;
-    const statusColors = {pending:'b-slate',submitted:'b-blue',approved:'b-amber',paid:'b-green'};
+    const perJob = c.rateType==='job', status = inv.status||'pending';
 
-    const siteRows = Object.values(bySite).map(({site, shift, schedHrs, actualHrs, hasActual, jobsDone, jobsTotal})=>`
+    const siteRows = c.rows.map(l=>`
       <tr>
-        <td>
-          <div style="font-weight:600">${esc(site.name)}</div>
-          <div class="s">${esc(site.address||'')}</div>
-        </td>
-        <td class="num">${esc(shift.name)}</td>
-        <td class="num">${fmtT(shift.startTime)} – ${fmtT(shift.endTime)}</td>
-        <td class="num">${jobsDone}/${jobsTotal} days</td>
-        <td class="num">${schedHrs.toFixed(1)}h</td>
-        <td class="num">${hasActual ? actualHrs.toFixed(1)+'h' : '<span class="muted">—</span>'}</td>
-        <td class="num">${money(schedHrs*(e.payRate||0))}</td>
+        <td><div style="font-weight:600">${esc(l.site)}</div><div class="s">${esc(l.address)}</div></td>
+        <td>${esc(l.shift)}</td>
+        <td class="num">${fmtT(l.start)} – ${fmtT(l.end)}</td>
+        <td class="num">${l.jobs}</td>
+        <td class="num">${fmtHrs(l.scheduled)}h</td>
+        <td class="num">${fmtHrs(l.hours)}h</td>
+        <td class="num">${money(l.amount)}</td>
       </tr>`).join('');
-
-    const hasSites = Object.keys(bySite).length > 0;
 
     const inner = `
     <div class="mhd">
@@ -892,35 +1043,42 @@ function empInvoiceModal(empId, yr, mo){
         <div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color,'av-sm')}
           <div>
             <div style="font-size:16px;font-weight:700">${esc(e.name)}${e.preferred?' ('+esc(e.preferred)+')':''}</div>
-            <div class="s">Billing period: 1–25 ${monthName(d)} · ${esc(e.empType||'Contractor')} · $${e.payRate}/h</div>
+            <div class="s">Billing period: ${PERIOD_LABEL} ${monthName(d)} · ${esc(e.empType||'Contractor')} · $${c.rate}${perJob?'/job':'/h'}</div>
           </div>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px">
-        <span class="badge ${statusColors[inv.status]||'b-slate'}">${(inv.status||'pending').charAt(0).toUpperCase()+(inv.status||'pending').slice(1)}</span>
-        <button class="x" onclick="app.close()">×</button>
+        ${invBadge(status)}
+        <button class="x" onclick="app.dismiss()">×</button>
       </div>
     </div>
     <div class="mbd">
 
-      <div class="sec">Assigned Shifts &amp; Sites</div>
-      ${hasSites ? `
+      ${c.locked?`<div class="note" style="margin-bottom:14px">🔒 These figures were stored when the month was approved. Later changes to shifts or pay rates do not affect them.${c.later!==null?` <b>The same month calculated today would be ${money(c.later)}.</b> To use the new figure, set the status back to pending and approve again.`:''}</div>`:''}
+      ${outsideNotice([c])}
+      ${c.missing?`<div class="note" style="margin-bottom:14px">${c.missing} completed job${c.missing>1?'s have':' has'} no shift or site and cannot be calculated.</div>`:''}
+      ${c.flags.length?`<div class="sec">Hours to check before approving (${c.flags.length})</div>
+      ${c.flags.map(f=>`<div class="row"><div class="grow"><div class="t">${esc(f.date)} · ${esc(f.shift)}</div><div class="s">${esc(f.note)}</div></div>${getJob(f.jobId)?`<button class="btn sm" onclick="app.openJob('${f.jobId}')">Open job</button>`:''}</div>`).join('')}`:''}
+
+      <div class="sec">Completed work</div>
+      ${c.rows.length ? `
       <div class="tbl-wrap" style="margin-bottom:18px"><table>
-        <thead><tr><th>Site</th><th>Shift</th><th>Times</th><th>Days done</th><th>Sched hrs</th><th>Actual hrs</th><th>Amount</th></tr></thead>
+        <thead><tr><th>Site</th><th>Shift</th><th>Times</th><th>Jobs</th><th>Scheduled</th><th>Paid hours</th><th>Amount</th></tr></thead>
         <tbody>${siteRows}</tbody>
         <tfoot><tr>
-          <td colspan="4" style="text-align:right;font-weight:600">Totals</td>
-          <td class="num"><b>${totalSchedHrs.toFixed(1)}h</b></td>
-          <td class="num"><b>${totalActualHrs>0?totalActualHrs.toFixed(1)+'h':'—'}</b></td>
-          <td class="num"><b>${money(totalSchedHrs*(e.payRate||0))}</b></td>
+          <td colspan="3" style="text-align:right;font-weight:600">Totals</td>
+          <td class="num"><b>${c.jobs}</b></td>
+          <td class="num"><b>${fmtHrs(c.scheduled)}h</b></td>
+          <td class="num"><b>${fmtHrs(c.hours)}h</b></td>
+          <td class="num"><b>${money(c.gross)}</b></td>
         </tr></tfoot>
-      </table></div>` : `<p class="muted" style="font-size:13px;margin-bottom:16px">No active shifts assigned to this employee.</p>`}
+      </table></div>` : `<p class="muted" style="font-size:13px;margin-bottom:16px">No completed jobs in this period.</p>`}
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:20px">
-        <div class="kpi"><div class="lbl">Billed hours</div><div class="val">${billedHrs.toFixed(1)}h</div></div>
-        <div class="kpi"><div class="lbl">Pay rate</div><div class="val">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}</div></div>
-        <div class="kpi"><div class="lbl">Gross pay</div><div class="val">${money(gross)}</div></div>
-        <div class="kpi"><div class="lbl">Super (12% of base)</div><div class="val">${e.superEligible!==false ? money(superAmt) : '<span style="color:var(--muted-c);font-size:13px">Not eligible</span>'}</div></div>
+        <div class="kpi"><div class="lbl">${perJob?'Paid jobs':'Paid hours'}</div><div class="val">${perJob?c.jobs:fmtHrs(c.hours)+'h'}</div></div>
+        <div class="kpi"><div class="lbl">Pay rate</div><div class="val">$${c.rate}${perJob?'/job':'/h'}</div></div>
+        <div class="kpi"><div class="lbl">Gross pay</div><div class="val">${money(c.gross)}</div></div>
+        <div class="kpi"><div class="lbl">Super (12% of base)</div><div class="val">${c.superEligible ? money(c.superAmt) : '<span style="color:var(--muted-c);font-size:13px">Not eligible</span>'}</div></div>
         <div class="kpi" style="grid-column:span 2;border-color:var(--brand)"><div class="lbl">System total payable</div><div class="val" style="color:var(--brand);font-size:26px">${money(total)}</div></div>
         ${(parseFloat(inv.cashAdvance)||0)>0?`<div class="kpi" style="grid-column:span 2"><div class="lbl">Total payable after cash advance</div><div class="val">${money(total-(parseFloat(inv.cashAdvance)||0))}</div></div>`:''}
       </div>
@@ -948,7 +1106,6 @@ function empInvoiceModal(empId, yr, mo){
         <span style="color:#16a34a;font-size:15px">✓</span>
         <span style="flex:1;font-size:13px;font-weight:600">${esc(inv.invoiceFile)}</span>
         <button class="btn sm primary" onclick="app.downloadEmpInvoice('${e.id}','${monthStr}')">Download</button>
-        <button class="btn sm" onclick="app.autoExtractInvoice('${e.id}','${monthStr}')">✨ Auto-extract</button>
       </div>` : ''}
       <label class="uploader dropzone" style="margin-bottom:16px"
         ondragover="event.preventDefault();this.classList.add('over')"
@@ -960,8 +1117,9 @@ function empInvoiceModal(empId, yr, mo){
 
       <div class="sec">Status</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-        ${['pending','submitted','approved','paid'].map(s=>`<button class="btn sm ${inv.status===s?'primary':''}" onclick="app.setInvStatus('${e.id}','${monthStr}','${s}')">${s.charAt(0).toUpperCase()+s.slice(1)}</button>`).join('')}
+        ${['pending','submitted','approved','paid'].map(s=>`<button class="btn sm ${status===s?'primary':''}" ${s==='paid'&&!LOCKED.includes(status)?'disabled title="Approve the month first"':''} onclick="app.setInvStatus('${e.id}','${monthStr}','${s}')">${s.charAt(0).toUpperCase()+s.slice(1)}</button>`).join('')}
       </div>
+      <p class="s" style="margin-bottom:10px">Approving stores the hours, rate and total. A month can be marked paid only after it is approved.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
         <div class="field" style="min-width:160px"><label>Invoice pay date</label><input class="input" type="date" id="inv_paydate_${e.id}" value="${inv.payDate||''}"></div>
         <button class="btn sm" onclick="app.saveInvPayDate('${e.id}','${monthStr}')">Save</button>
@@ -969,7 +1127,7 @@ function empInvoiceModal(empId, yr, mo){
 
     </div>
     <div class="mbd" style="border-top:1px solid var(--border);padding-top:14px">
-      <button class="btn" onclick="app.close()">Close</button>
+      <button class="btn" onclick="app.dismiss()">Close</button>
     </div>`;
     return ovl(inner, true);
   };
@@ -986,36 +1144,22 @@ function invoices(){
   /* ── Company view ── */
   function companyView(){
     const rows = db.clients.map(c=>{
-      const sitesC = db.sites.filter(s=>s.clientId===c.id);
-      let subtotal = 0;
-      sitesC.forEach(s=>{
-        db.shifts.filter(sh=>sh.siteId===s.id&&sh.status==='active').forEach(sh=>{
-          const h=timeDiffHrs(sh.startTime,sh.endTime);
-          let days=0;
-          for(let dd=1;dd<=31;dd++){
-            const dt=new Date(yr,mo,dd);
-            if(dt.getMonth()!==mo) break;
-            if(sh.days.includes(dt.getDay())) days++;
-          }
-          subtotal+=h*days*sh.chargeRate;
-        });
-      });
-      const gst=subtotal*GST;
-      return {c,sitesC,subtotal,gst,total:subtotal+gst};
+      const plan = planForClient(c.id, d), subtotal = plan.revenue, gst = cents(subtotal*GST);
+      return {c, sites:db.sites.filter(s=>s.clientId===c.id).length, subtotal, gst, total:subtotal+gst};
     });
     const grandTotal=rows.reduce((s,r)=>s+r.total,0);
     return `
-    <p class="page-sub">Estimated client invoices · active recurring shifts × charge rate + 10% GST · Grand total: <b>${money(grandTotal)}</b></p>
+    <p class="page-sub">Estimated client invoices · planned recurring and one-off work + 10% GST · Grand total: <b>${money(grandTotal)}</b></p>
     <div class="card">
       <div class="tbl-wrap"><table>
-        <thead><tr><th>Client</th><th>Sites</th><th>Subtotal</th><th>GST 10%</th><th>Total</th><th></th></tr></thead>
-        <tbody>${rows.map(({c,sitesC,subtotal,gst,total})=>`<tr>
+        <thead><tr><th>Client</th><th>Sites</th><th>Subtotal</th><th>GST 10%</th><th>Total</th><th>Actions</th></tr></thead>
+        <tbody>${rows.map(({c,sites:n,subtotal,gst,total})=>`<tr>
           <td><b>${esc(c.name)}</b></td>
-          <td class="num">${sitesC.length}</td>
+          <td class="num">${n}</td>
           <td class="num">${money(subtotal)}</td>
           <td class="num">${money(gst)}</td>
           <td class="num"><b>${money(total)}</b></td>
-          <td><button class="btn sm" onclick="window.print()">Print</button></td>
+          <td><button class="btn sm" onclick="app.printClient('${c.id}')">Print</button></td>
         </tr>`).join('')}
         <tr><td colspan="4" style="text-align:right;font-weight:700">Grand total (incl. GST)</td><td class="num"><b>${money(grandTotal)}</b></td><td></td></tr>
         </tbody>
@@ -1025,23 +1169,20 @@ function invoices(){
 
   /* ── Employee view ── */
   function employeeView(){
-    const statusColors = {pending:'b-slate',submitted:'b-blue',approved:'b-amber',paid:'b-green'};
-    let grandTotal = 0;
-    const rows = db.employees.map(e=>{
-      const {total, billedHrs, inv} = payrollCalc(e, yr, mo);
-      grandTotal += total;
-      const statusLabel = inv.status||'pending';
+    const list = db.employees.map(e=>({e, c:payrollCalc(e, yr, mo)}));
+    const grandTotal = list.reduce((t,{c})=>t+c.total,0);
+    const rows = list.map(({e,c:{total,hours,inv}})=>{
       const hasFile = !!inv.invoiceFile;
       return `
       <tr>
         <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color,'av-sm')}<div><b>${esc(e.name)}</b>${e.preferred?` <span style="color:var(--muted-c)">(${esc(e.preferred)})</span>`:''}<div class="s">${esc(e.empType||'Contractor')}</div></div></div></td>
-        <td class="num">${billedHrs.toFixed(1)}h</td>
+        <td class="num">${fmtHrs(hours)}h</td>
         <td class="num">${money(total)}</td>
         <td>${hasFile
           ? `<span style="color:var(--green);font-size:13px">✓ ${esc(inv.invoiceFile)}</span>`
           : `<span class="muted" style="font-size:13px">Not uploaded</span>`}</td>
-        <td><span class="badge ${statusColors[statusLabel]}">${statusLabel.charAt(0).toUpperCase()+statusLabel.slice(1)}</span></td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap">
+        <td>${invBadge(inv.status||'pending')}</td>
+        <td>
           <button class="btn sm primary" onclick="app.openEmpInvoice('${e.id}','${yr}','${mo}')">Open</button>
           ${hasFile ? `<button class="btn sm" onclick="app.downloadEmpInvoice('${e.id}','${monthStr}')">Download</button>` : ''}
         </td>
@@ -1049,10 +1190,11 @@ function invoices(){
     }).join('');
 
     return `
-    <p class="page-sub">Employee invoices · billing period 1–25 ${monthName(d)} · Total payable: <b>${money(grandTotal)}</b></p>
+    <p class="page-sub">Employee invoices · billing period ${PERIOD_LABEL} ${monthName(d)} · Total payable: <b>${money(grandTotal)}</b></p>
+    ${outsideNotice(list.map(x=>x.c))}
     <div class="card">
       <div class="tbl-wrap"><table>
-        <thead><tr><th>Employee</th><th>Hours</th><th>Total payable</th><th>Invoice file</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Employee</th><th>Hours</th><th>Total payable</th><th>Invoice file</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
     </div>`;
@@ -1062,7 +1204,7 @@ function invoices(){
   <div class="calhead">
     <h1 class="page-title" style="margin:0">Invoicing</h1>
     <div class="spacer"></div>
-    <select class="cal-view-sel" onchange="app.setInvView(this.value)">
+    <select class="cal-view-sel" aria-label="Invoice type" onchange="app.setInvView(this.value)">
       <option value="company"  ${isCompany?'selected':''}>Company Invoices — Clients</option>
       <option value="employee" ${!isCompany?'selected':''}>Employee Invoices — Staff</option>
     </select>
@@ -1083,14 +1225,12 @@ function report(){
   const rows=db.employees.map(e=>{
     let total=0,completed=0,hrs=0;
     for(let i=0;i<7;i++){
-      const d=addDays(ws,i);
-      const evts=calEventsForDate(d).filter(ev=>ev.shift.assignedTo===e.id);
-      total+=evts.length;
-      evts.forEach(({shift,job})=>{
-        if(job?.status==='completed'){completed++; hrs+=timeDiffHrs(shift.startTime,shift.endTime);}
+      calEventsForDate(addDays(ws,i)).filter(ev=>ev.workerId===e.id).forEach(({shift,job})=>{
+        total++;
+        if(job?.status==='completed'){ completed++; hrs+=jobHours(job,shift).paid; }
       });
     }
-    return {e,total,completed,hrs,pay:hrs*e.payRate};
+    return {e,total,completed,hrs,pay:e.payRateType==='job'?completed*e.payRate:hrs*e.payRate};
   });
   return `
   <div class="calhead">
@@ -1111,9 +1251,9 @@ function report(){
         <td><div style="display:flex;align-items:center;gap:10px">${av(e.name,e.color,'av-sm')}<b>${esc(e.name)}</b></div></td>
         <td class="num">${total}</td>
         <td class="num">${completed}</td>
-        <td class="num">${hrs.toFixed(1)}h</td>
+        <td class="num">${fmtHrs(hrs)}h</td>
         <td class="num">${money(pay)}</td>
-        <td>${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}</td>
+        <td>${statusBadge(e)}</td>
       </tr>`).join('')}</tbody>
     </table></div>
   </div>`;
@@ -1123,33 +1263,29 @@ function report(){
 function field(){
   const emp=getEmployee(S.fieldEmp);
   if(!emp) return '<div class="wrap"><div class="empty">Select a worker above.</div></div>';
-  const mine=db.shifts.filter(s=>s.assignedTo===emp.id&&s.status==='active');
-  const todayEvt=calEventsForDate(NOW).filter(ev=>ev.shift.assignedTo===emp.id);
+  const todayEvt=calEventsForDate(NOW).filter(ev=>ev.workerId===emp.id);
   const weekStart=startOfWeekMon(NOW);
   let wkTotal=0,wkDone=0;
   for(let i=0;i<7;i++){
     const d=addDays(weekStart,i);
-    calEventsForDate(d).filter(ev=>ev.shift.assignedTo===emp.id).forEach(({shift,job})=>{
+    calEventsForDate(d).filter(ev=>ev.workerId===emp.id).forEach(({shift,job})=>{
       wkTotal++; if(job?.status==='completed') wkDone++;
     });
   }
-  const monthHrs=mine.reduce((sum,s)=>{
-    const h=timeDiffHrs(s.startTime,s.endTime);
-    let days=0;
-    for(let dd=1;dd<=31;dd++){
-      const dt=new Date(NOW.getFullYear(),NOW.getMonth(),dd);
-      if(dt.getMonth()!==NOW.getMonth()) break;
-      if(s.days.includes(dt.getDay())) days++;
-    }
-    return sum+h*days;
-  },0);
-  const monthPay=monthHrs*emp.payRate;
+  let visits=0,hours=0;
+  for(let d=new Date(NOW.getFullYear(),NOW.getMonth(),1); d.getMonth()===NOW.getMonth(); d=addDays(d,1)){
+    calEventsForDate(d).forEach(({shift,job,workerId})=>{
+      if(workerId!==emp.id || dayOff(shift,getSite(shift.siteId),d,job)) return;
+      visits++; hours+=job?.status==='completed'?jobHours(job,shift).paid:timeDiffHrs(shift.startTime,shift.endTime);
+    });
+  }
+  const monthPay=(emp.payRateType==='job'?visits:hours)*emp.payRate;
 
   // upcoming 7 days
   const upcomingGroups={};
   for(let i=0;i<7;i++){
     const d=addDays(NOW,i);
-    const evts=calEventsForDate(d).filter(ev=>ev.shift.assignedTo===emp.id);
+    const evts=calEventsForDate(d).filter(ev=>ev.workerId===emp.id);
     if(evts.length) upcomingGroups[toDateStr(d)]=evts;
   }
 
@@ -1160,20 +1296,20 @@ function field(){
       <div class="pstat">
         <div class="b"><div class="v">${todayEvt.length}</div><div class="l">today</div></div>
         <div class="b"><div class="v">${wkDone}/${wkTotal}</div><div class="l">this week</div></div>
-        <div class="b"><div class="v">${money(monthPay)}</div><div class="l">est. pay</div></div>
+        <div class="b"><div class="v">${money0(monthPay)}</div><div class="l">est. pay this month</div></div>
       </div>
     </div>
     <div class="pbody">
       ${emp.status==='sick'
         ?`<div class="sick-banner">🤒 You're on sick leave. <button class="btn sm" style="margin-left:auto" onclick="app.clearSick('${emp.id}')">I'm back</button></div>`
-        :`<button class="btn block danger" onclick="app.markSick('${emp.id}')">🤒 Report sick & request cover</button>`}
+        :`<button class="btn block danger" onclick="app.markSick('${emp.id}')">🤒 Report sick</button>`}
       ${Object.entries(upcomingGroups).map(([ds,evts])=>{
         const dt=parseDate(ds);
         const lbl=sameDay(dt,NOW)?'Today — '+fmtD(dt):fmtD(dt);
         return `<div class="daygroup">${lbl}</div>`
           +evts.map(({shift,job})=>{
             const site=getSite(shift.siteId);
-            const st=jobDispStatus(job,shift,emp);
+            const st=jobDispStatus(job,shift,emp,ds);
             const isToday=sameDay(dt,NOW);
             const done=job?job.scope.filter(s=>s.done).length:0;
             const tot=shift.scope?.length||0;
@@ -1194,16 +1330,27 @@ function field(){
 // ─── 9. MODALS ────────────────────────────────────────────────────────────────
 
 function ovl(inner, wide=false){
-  return `<div class="overlay" onclick="if(event.target===this)app.close()">
-    <div class="modal ${wide?'wide':''}">${inner}</div>
+  return `<div class="overlay" onclick="if(event.target===this)app.dismiss()">
+    <div class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" tabindex="-1">${inner}</div>
   </div>`;
+}
+
+function passwordModal(fromEmail){
+  const box=(id,label,auto)=>`<div class="field"><label for="${id}">${label}</label><input class="input" type="password" id="${id}" autocomplete="${auto}"></div>`;
+  return ovl(`<div class="mhd"><h2 style="margin:0">Change password</h2><button class="x" onclick="app.dismiss()">×</button></div>
+    <div class="mbd" style="display:grid;gap:12px">
+      ${fromEmail?'':box('pw_now','Current password','current-password')}
+      ${box('pw_new','New password (10 characters or more)','new-password')}
+      ${box('pw_again','New password again','new-password')}
+      <button class="btn primary" onclick="app.savePassword(${fromEmail})">Save password</button>
+    </div>`);
 }
 
 /* ── Job / event modal ── */
 function jobModalFor(jobId){
   const j=getJob(jobId);
   if(!j) return ()=>'';
-  return ()=>{
+  const view=()=>{
     const sh=getShift(j.shiftId),site=getSite(j.siteId),emp=getEmployee(j.assignedTo);
     if(!sh||!site) return '';
     const st=jobDispStatus(j,sh,emp);
@@ -1218,7 +1365,7 @@ function jobModalFor(jobId){
           <h2 style="margin:0 0 2px;font-size:19px">${esc(sh.name)}</h2>
           <div class="muted" style="font-size:13px">📍 ${esc(site.name)} · ${j.date}</div>
         </div>
-        <button class="x" onclick="app.close()">×</button>
+        <button class="x" onclick="app.dismiss()">×</button>
       </div>
       <div class="mbd">
 
@@ -1226,9 +1373,9 @@ function jobModalFor(jobId){
         <dl class="kv">
           <dt>Company</dt><dd><b>${esc(clientOf(site.id)?.name||'—')}</b></dd>
           <dt>Address</dt><dd>${esc(site.address||'—')}</dd>
-          <dt>Scheduled</dt><dd>${fmtT(sh.startTime)} – ${fmtT(sh.endTime)} · ${timeDiffHrs(sh.startTime,sh.endTime)}h</dd>
+          <dt>Scheduled</dt><dd>${fmtT(sh.startTime)} – ${fmtT(sh.endTime)} · ${fmtHrs(timeDiffHrs(sh.startTime,sh.endTime))}h</dd>
           <dt>Worker</dt><dd>${emp?esc(emp.name):'<span class="muted">Unassigned</span>'}</dd>
-          ${S.role==='manager'?`<dt>Pricing</dt><dd>$${sh.chargeRate}/h charge · $${sh.payRate}/h cost</dd>`:''}
+          ${S.role==='manager'?`<dt>Pricing</dt><dd>$${sh.chargeRate}${rateUnitLabel(sh.chargeRateType)} charge · $${sh.payRate}${rateUnitLabel(sh.payRateType)} cost</dd>`:''}
         </dl>
 
         <div class="sec">Number of people on site</div>
@@ -1256,14 +1403,14 @@ function jobModalFor(jobId){
         <div class="sec">Job description / scope — ${done}/${j.scope.length}</div>
         ${j.scope.map(sc=>`
           <div class="scope-item ${sc.done?'done':''}">
-            <div class="chk ${sc.done?'on':''}" onclick="app.toggleScope('${j.id}','${sc.id}')">${sc.done?'✓':''}</div>
+            <div class="chk ${sc.done?'on':''}" role="checkbox" aria-checked="${!!sc.done}" aria-label="${esc(sc.text)}" onclick="app.toggleScope('${j.id}','${sc.id}')">${sc.done?'✓':''}</div>
             <span class="txt">${esc(sc.text)}</span>
           </div>`).join('')}
         ${j.notes?`<div class="note" style="margin-top:10px">📝 ${esc(j.notes)}</div>`:''}
 
         <div class="sec">Photos${!j.photos.some(p=>p.type==='after')&&st==='completed'?' <span class="badge b-amber">missing after photo</span>':''}</div>
         <div class="photos">${j.photos.length===0?'<div class="muted" style="font-size:13px;margin-bottom:8px">No photos yet.</div>':''}
-          ${j.photos.map(p=>`<div class="photo"><img src="${p.url}" alt=""><div class="cap"><span class="${p.type==='before'?'ph-before':'ph-after'}">${p.type==='before'?'Before':'After'}</span><span>${p.ts}</span></div></div>`).join('')}
+          ${j.photos.map(p=>`<div class="photo"><img data-path="${esc(p.path)}" alt=""><div class="cap"><span class="${p.type==='before'?'ph-before':'ph-after'}">${p.type==='before'?'Before':'After'}</span><span>${esc(whenText(p.ts))}</span></div></div>`).join('')}
         </div>
         <div style="display:flex;gap:8px;margin-top:8px">
           <label class="uploader" style="flex:1">＋ Before photo<input type="file" accept="image/*" onchange="app.onPhoto(event,'before','${j.id}')"></label>
@@ -1273,7 +1420,7 @@ function jobModalFor(jobId){
         <div class="sec">Consumer goods receipts</div>
         <div style="margin-bottom:8px">
           ${(j.receipts||[]).length===0?'<div class="muted" style="font-size:13px;margin-bottom:8px">No receipts uploaded yet.</div>':''}
-          ${(j.receipts||[]).map(r=>`<div class="row"><span class="badge b-blue">🧾</span><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${r.ts}</div></div></div>`).join('')}
+          ${(j.receipts||[]).map((r,i)=>`<div class="row"><span class="badge b-blue">🧾</span><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${esc(whenText(r.ts))}</div></div><button class="btn sm" onclick="app.openReceipt('${j.id}',${i})">Open</button></div>`).join('')}
         </div>
         <label class="uploader">＋ Upload receipt<input type="file" accept="image/*,.pdf" onchange="app.onReceipt(event,'${j.id}')"></label>
 
@@ -1282,8 +1429,8 @@ function jobModalFor(jobId){
           <div class="card" style="margin-bottom:0"><div class="bd">
             ${stars(j.feedback.rating)} <b>${j.feedback.rating}.0</b>
             ${j.feedback.comment?`<div style="margin-top:6px">"${esc(j.feedback.comment)}"</div>`:''}
-          </div></div>` : (st==='completed'?`
-          <div class="sec">Simulate client feedback</div>
+          </div></div>` : (st==='completed'&&S.role==='manager'?`
+          <div class="sec">Client feedback</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
             <div class="field"><label>Rating</label>
               <select class="input" id="fbRating"><option value="5">★★★★★ 5</option><option value="4">★★★★ 4</option><option value="3">★★★ 3</option><option value="2">★★ 2</option><option value="1">★ 1</option></select>
@@ -1300,29 +1447,30 @@ function jobModalFor(jobId){
         </div>
       </div>`, true);
   };
+  view.jobId=jobId;
+  return view;
 }
 
 /* ── Day modal ── */
-function dayModal(y,mo,d){
+function dayModal(y,mo,d,view=S.calView){
   return ()=>{
     const date=new Date(y,mo,d);
     const ds=toDateStr(date);
     const ph=publicHolidayName(date);
-    const evts=calEventsForDate(date, S.calView).sort((a,b)=>a.shift.startTime.localeCompare(b.shift.startTime));
-    const isSupervisorDay = S.role==='supervisor';
+    const evts=calEventsForDate(date, view).sort((a,b)=>a.shift.startTime.localeCompare(b.shift.startTime));
     return ovl(`
       <div class="mhd"><div>
         <h2 style="margin:0;font-size:19px">${fmtD(date)}</h2>
         <div class="muted" style="font-size:13px">${evts.length} shift${evts.length!==1?'s':''}</div>
-      </div><button class="x" onclick="app.close()">×</button></div>
+      </div><button class="x" onclick="app.dismiss()">×</button></div>
       <div class="mbd">
       ${ph?`<div class="note" style="border-color:var(--red);color:var(--red);margin-bottom:10px">🎌 Public holiday — ${esc(ph)}</div>`:''}
-      ${evts.length ? evts.map(({shift,job})=>{
-        const emp=getEmployee(shift.assignedTo), site=getSite(shift.siteId);
+      ${evts.length ? evts.map(({shift,job,workerId})=>{
+        const emp=getEmployee(workerId), site=getSite(shift.siteId);
         if(!site) return '';
-        const st=jobDispStatus(job,shift,emp);
+        const st=jobDispStatus(job,shift,emp,ds);
         const done=job?job.scope.filter(s=>s.done).length:0;
-        const canReassign = isSupervisorDay && site.supervisor===S.supEmp;
+        const canReassign = S.role!=='field' && ds>=toDateStr(NOW) && (!job || job.status==='scheduled');
         return `<div class="row clk" onclick="app.openEvent('${shift.id}','${ds}')">
           ${emp?av(emp.name,emp.color,'av-sm'):av('Unassigned','#94a3b8','av-sm')}
           <div class="grow">
@@ -1340,11 +1488,12 @@ function dayModal(y,mo,d){
           <button class="btn sm" onclick="event.stopPropagation();app.setLeaveType('${shift.id}','${ds}','rdo')">Mark RDO</button>
           ${job?.leaveType?`<button class="btn sm" onclick="event.stopPropagation();app.setLeaveType('${shift.id}','${ds}','')">Clear leave</button>`:''}
         </div>`:''}
-        ${canReassign?`<div style="display:flex;gap:8px;align-items:center;margin:-4px 0 10px 40px">
-          <select class="input" style="max-width:220px" id="reassign_${shift.id}_${ds}">
-            ${db.employees.filter(e=>e.status==='active').map(e2=>`<option value="${e2.id}" ${shift.assignedTo===e2.id?'selected':''}>${esc(e2.name)}</option>`).join('')}
+        ${canReassign?`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-4px 0 10px 40px">
+          <select class="input" aria-label="Worker" style="max-width:220px" id="reassign_${shift.id}_${ds}">
+            ${db.employees.filter(e=>e.status==='active').map(e2=>`<option value="${e2.id}" ${workerId===e2.id?'selected':''}>${esc(e2.name)}</option>`).join('')}
           </select>
-          <button class="btn sm primary" onclick="app.reassignShift('${shift.id}',el('reassign_${shift.id}_${ds}').value)">Reassign</button>
+          <button class="btn sm primary" onclick="app.coverShift('${shift.id}','${ds}',el('reassign_${shift.id}_${ds}').value)">This day only</button>
+          ${shift.type==='recurring'?`<button class="btn sm" onclick="app.reassignShift('${shift.id}',el('reassign_${shift.id}_${ds}').value)">Every week</button>`:''}
         </div>`:''}`;
       }).join('') : '<div class="empty">No shifts.</div>'}</div>`, false);
   };
@@ -1356,18 +1505,19 @@ function clientDetailModal(cid){
     const c=getClient(cid);
     if(!c) return '';
     const sitesC=db.sites.filter(s=>s.clientId===cid);
-    const rev=sitesC.reduce((s,x)=>s+x.budget,0);
+    const budget=sitesC.reduce((s,x)=>s+x.budget,0);
     return ovl(`
       <div class="mhd"><div>
         <h2 style="margin:0;font-size:19px">${esc(c.name)}</h2>
         <div class="muted" style="font-size:13px">${esc(c.legal||'')} · since ${esc(c.since||'')}</div>
       </div>
-      <button class="btn sm" onclick="app.editClient('${cid}');app.close()">Edit</button>
-      <button class="x" onclick="app.close()">×</button></div>
+      <button class="btn sm" onclick="app.editClient('${cid}')">Edit</button>
+      <button class="x" onclick="app.dismiss()">×</button></div>
       <div class="mbd">
         <dl class="kv">
           <dt>Address</dt><dd>${esc(c.address||'—')}</dd>
-          <dt>Monthly budget</dt><dd><b>${money(rev)}</b></dd>
+          <dt>Monthly budget</dt><dd><b>${money(budget)}</b></dd>
+          <dt>Planned this month</dt><dd><b>${money(planForClient(cid,NOW).revenue)}</b></dd>
         </dl>
         <div class="sec">Primary contact</div>
         <dl class="kv">
@@ -1403,22 +1553,22 @@ function siteDetailModal(sid){
         <h2 style="margin:0;font-size:19px">${esc(s.name)}</h2>
         <div class="muted" style="font-size:13px">${esc(c?.name||'')} · ${esc(s.billing)}</div>
       </div>
-      <button class="btn sm" onclick="app.editSite('${sid}');app.close()">Edit</button>
-      <button class="x" onclick="app.close()">×</button></div>
+      <button class="btn sm" onclick="app.editSite('${sid}')">Edit</button>
+      <button class="x" onclick="app.dismiss()">×</button></div>
       <div class="mbd">
         <dl class="kv">
           <dt>Address</dt><dd>${esc(s.address)}</dd>
           <dt>Supervisor</dt><dd>${esc(sup?.name||'—')}</dd>
-          <dt>Billing</dt><dd>${esc(s.billing)}${s.billing==='Daily'?'/day':s.billing==='Fixed monthly'?'/mo':'/h'}</dd>
+          <dt>Billing</dt><dd>${esc(s.billing)}${siteUnit(s.billing)}</dd>
           <dt>Budget</dt><dd>${money(s.budget)}/mo</dd>
-          <dt>Charge rate</dt><dd>$${s.chargeRate}${s.billing==='Daily'?'/day':s.billing==='Fixed monthly'?'/mo':'/h'}</dd>
+          <dt>Charge rate</dt><dd>$${s.chargeRate}${siteUnit(s.billing)}</dd>
           <dt>Days worked / week</dt><dd>${s.daysPerWeek||'—'}</dd>
           <dt>Public holiday work</dt><dd>${s.workPublicHolidays?'Yes':'No'}</dd>
           <dt>Contract start</dt><dd>${s.contractStart?`${esc(s.contractStart)} (${DAYS[parseDate(s.contractStart).getDay()].slice(0,3)})`:'—'}</dd>
         </dl>
         <div class="sec">Shifts (${sh.length})</div>
         ${sh.map(x=>`<div class="row">
-          <div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.days.map(d=>DAYS[d].slice(0,3)).join(', ')} · ${fmtT(x.startTime)}–${fmtT(x.endTime)}</div></div>
+          <div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${dayNames(x)} · ${fmtT(x.startTime)}–${fmtT(x.endTime)}</div></div>
           <span class="badge ${x.status==='active'?'b-green':'b-slate'}">${x.status}</span>
         </div>`).join('')||'<div class="empty">No shifts yet.</div>'}
         <div style="margin-top:12px"><button class="btn primary" onclick="app.newShiftForSite('${sid}')">+ Add shift</button></div>
@@ -1439,12 +1589,12 @@ function employeeDetailModal(eid){
         <div><h2 style="margin:0;font-size:19px">${esc(e.name)}${e.preferred?` <span style="font-weight:400;color:var(--muted-c)">(${esc(e.preferred)})</span>`:''}</h2>
           <div class="muted" style="font-size:13px">${esc(e.empType||'Contractor')} · ${esc(e.entity||'Sole trader')} · ${abnAcnLabel(e.entity)} ${esc(e.abn||'—')}</div>
         </div>
-        <button class="btn sm" onclick="app.editEmployee('${eid}');app.close()">Edit</button>
-        <button class="x" onclick="app.close()">×</button>
+        <button class="btn sm" onclick="app.editEmployee('${eid}')">Edit</button>
+        <button class="x" onclick="app.dismiss()">×</button>
       </div>
       <div class="mbd">
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-          ${e.status==='sick'?'<span class="badge b-purple"><span class="dot"></span>Sick leave</span>':e.status==='inactive'?'<span class="badge b-slate"><span class="dot"></span>Inactive</span>':'<span class="badge b-green"><span class="dot"></span>Active</span>'}
+          ${statusBadge(e)}
           <span class="badge b-slate">$${e.payRate}${e.payRateType==='job'?'/job':'/h'}${e.superEligible!==false?' · +12% super':''}</span>
         </div>
         <dl class="kv">
@@ -1453,7 +1603,7 @@ function employeeDetailModal(eid){
           <dt>Address</dt><dd>${esc(e.address||'—')}</dd>
           <dt>Skills</dt><dd>${esc(e.skills||'—')}</dd>
           <dt>Since</dt><dd>${esc(e.since||'—')}</dd>
-          ${e.passport?`<dt>Passport</dt><dd>${esc(e.passport)}${e.passportFile?` · <span style="color:var(--green)">✓ on file</span>`:''}</dd>`:''}
+          ${e.passport?`<dt>Passport</dt><dd>${esc(e.passport)}${e.passportFile?` · <button class="btn sm" onclick="app.openPassport('${eid}')">Open scan</button>`:''}</dd>`:''}
         </dl>
         <div class="sec">Emergency contact</div>
         <dl class="kv">
@@ -1474,10 +1624,10 @@ function employeeDetailModal(eid){
         ${e.notes?`<div class="note" style="margin-top:10px">📝 ${esc(e.notes)}</div>`:''}
         ${(e.attachments||[]).length?`
         <div class="sec">Attachments (${e.attachments.length})</div>
-        ${e.attachments.map(f=>`<div class="row"><span class="badge b-blue">📄</span><div class="grow"><div class="t">${esc(f)}</div></div></div>`).join('')}`:''}
+        ${e.attachments.map((f,i)=>`<div class="row"><span class="badge b-blue">📄</span><div class="grow"><div class="t">${esc(f.name)}</div></div><button class="btn sm" onclick="app.openAttachment('${eid}',${i})">Open</button></div>`).join('')}`:''}
         <div class="sec">Assigned shifts (${myShifts.length})</div>
         ${myShifts.map(sh=>{const site=getSite(sh.siteId);return `<div class="row">
-          <div class="grow"><div class="t">${esc(sh.name)}</div><div class="s">${esc(site?.name||'')} · ${sh.days.map(d=>DAYS[d].slice(0,3)).join(', ')}</div></div>
+          <div class="grow"><div class="t">${esc(sh.name)}</div><div class="s">${esc(site?.name||'')} · ${dayNames(sh)}</div></div>
           <span class="badge ${sh.status==='active'?'b-green':'b-slate'}">${sh.status}</span>
         </div>`;}).join('')||'<div class="empty">No shifts assigned.</div>'}
       </div>`);
@@ -1489,7 +1639,7 @@ function clientFormModal(existingId){
   const c = existingId ? getClient(existingId) : null;
   const title = c ? 'Edit client' : 'New client';
   return ()=>ovl(`
-    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.close()">×</button></div>
+    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.dismiss()">×</button></div>
     <div class="mbd">
       <div class="form-grid single"><div class="field"><label>Company name *</label><input class="input" id="cf_name" value="${esc(c?.name||'')}"></div></div>
       <div class="form-grid single"><div class="field"><label>Legal name</label><input class="input" id="cf_legal" value="${esc(c?.legal||'')}"></div></div>
@@ -1510,7 +1660,7 @@ function clientFormModal(existingId){
       <div class="form-grid single"><div class="field"><label>Email *</label><input class="input" type="email" id="cf_c2email" placeholder="e.g. john@company.com" value="${esc(c?.c2email||'')}"></div></div>
 
       <div class="form-actions">
-        <button class="btn" onclick="app.close()">Cancel</button>
+        <button class="btn" onclick="app.dismiss()">Cancel</button>
         <button class="btn primary" onclick="app.saveClient('${existingId||''}')">Save client</button>
       </div>
     </div>`);
@@ -1521,7 +1671,7 @@ function siteFormModal(existingId, prefillClientId){
   const s = existingId ? getSite(existingId) : null;
   const title = s ? 'Edit site' : 'New site';
   return ()=>ovl(`
-    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.close()">×</button></div>
+    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.dismiss()">×</button></div>
     <div class="mbd">
       <div class="form-grid">
         <div class="field"><label>Site name *</label><input class="input" id="sf_name" value="${esc(s?.name||'')}"></div>
@@ -1543,8 +1693,8 @@ function siteFormModal(existingId, prefillClientId){
         <div class="field"><label>Monthly budget ($)</label><input class="input" type="number" id="sf_budget" value="${s?.budget||''}"></div>
       </div>
       <div class="form-grid">
-        <div class="field"><label>Charge rate ($<span id="sf_charge_unit">${s?.billing==='Daily'?'/day':s?.billing==='Fixed monthly'?'/mo':'/h'}</span>)</label><input class="input" type="number" id="sf_charge" value="${s?.chargeRate||''}"></div>
-        <div class="field"><label>Default pay rate ($<span id="sf_pay_unit">${s?.billing==='Daily'?'/day':s?.billing==='Fixed monthly'?'/mo':'/h'}</span>)</label><input class="input" type="number" id="sf_pay" value="${s?.payRate||''}"></div>
+        <div class="field"><label>Charge rate ($<span id="sf_charge_unit">${siteUnit(s?.billing||'Fixed monthly')}</span>)</label><input class="input" type="number" id="sf_charge" value="${s?.chargeRate||''}"></div>
+        <div class="field"><label>Default pay rate ($<span id="sf_pay_unit">${siteUnit(s?.billing||'Fixed monthly')}</span>)</label><input class="input" type="number" id="sf_pay" value="${s?.payRate||''}"></div>
       </div>
       <div class="form-grid">
         <div class="field"><label>Days worked / week</label><input class="input" type="number" min="1" max="7" id="sf_daysweek" placeholder="e.g. 5" value="${s?.daysPerWeek||''}"></div>
@@ -1565,7 +1715,7 @@ function siteFormModal(existingId, prefillClientId){
         <div class="field"><label>Contract start</label><input class="input" type="date" id="sf_start" value="${s?.contractStart||''}"></div>
       </div>
       <div class="form-actions">
-        <button class="btn" onclick="app.close()">Cancel</button>
+        <button class="btn" onclick="app.dismiss()">Cancel</button>
         <button class="btn primary" onclick="app.saveSite('${existingId||''}')">Save site</button>
       </div>
     </div>`, true);
@@ -1578,12 +1728,12 @@ function shiftFormModal(existingId, prefillSiteId){
   const selDays = sh?.days || [1,2,3,4,5];
   const rateTypeOpts = (selId, current) => `
     <select class="input" id="${selId}" onchange="calcShiftProfit()">
-      ${[['hourly','Hourly'],['daily','Daily'],['fixed','Fixed'],['weekly','Weekly'],['monthly','Monthly']]
+      ${[['hourly','Hourly'],['daily','Daily'],['fixed','Fixed per visit'],['weekly','Weekly'],['monthly','Monthly']]
         .map(([v,l])=>`<option value="${v}" ${(current||'hourly')===v?'selected':''}>${l}</option>`).join('')}
     </select>`;
   const worker = sh?.assignedTo ? getEmployee(sh.assignedTo) : null;
   return ()=>ovl(`
-    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.close()">×</button></div>
+    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.dismiss()">×</button></div>
     <div class="mbd">
       <div class="form-grid">
         <div class="field"><label>Shift name *</label><input class="input" id="shf_name" value="${esc(sh?.name||'')}"></div>
@@ -1621,7 +1771,7 @@ function shiftFormModal(existingId, prefillSiteId){
       </div>
       <div id="shf_staff_row" style="display:${sh?.type==='oneoff'?'block':'none'}">
         <div class="form-grid">
-          <div class="field"><label>Staff needed (headcount)</label><input class="input" type="number" min="1" id="shf_staffcount" value="${sh?.staffCount||1}"></div>
+          <div class="field"><label>Staff needed (headcount)</label><input class="input" type="number" min="1" oninput="calcShiftProfit()" id="shf_staffcount" value="${sh?.staffCount||1}"></div>
           <div class="field"><label>Staff category</label>
             <select class="input" id="shf_staffcategory">
               <option value="Internal" ${(sh?.staffCategory||'Internal')==='Internal'?'selected':''}>Internal</option>
@@ -1654,14 +1804,23 @@ function shiftFormModal(existingId, prefillSiteId){
         </div>
       </div>
       <div class="form-grid single"><div class="field"><label>Scope of work (one task per line)</label>
-        <textarea class="input" id="shf_scope" style="min-height:90px">${(sh?.scope||[]).join('\n')}</textarea>
+        <textarea class="input" id="shf_scope" style="min-height:90px">${esc((sh?.scope||[]).join('\n'))}</textarea>
       </div></div>
       <div class="profit-bar" id="profitBar">Fill in times and rates to see profit estimate.</div>
       <div class="form-actions">
-        <button class="btn" onclick="app.close()">Cancel</button>
+        <button class="btn" onclick="app.dismiss()">Cancel</button>
         <button class="btn primary" onclick="app.saveShift('${existingId||''}')">Save shift</button>
       </div>
     </div>`, true);
+}
+
+function attachmentList(e){
+  const list=e?.attachments||[];
+  return list.length ? list.map((f,i)=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:6px">
+      <span style="color:var(--green)">✓</span><span style="flex:1;overflow-wrap:anywhere">${esc(f.name)}</span>
+      <button type="button" class="btn sm" onclick="app.openAttachment('${e.id}',${i})">Open</button>
+      <button type="button" class="btn sm danger" onclick="app.removeAttachment('${e.id}',${i})">Remove</button>
+    </div>`).join('') : '<div class="muted" style="font-size:12px;margin-top:6px">No attachments yet.</div>';
 }
 
 /* ── Create/Edit Employee ── */
@@ -1671,7 +1830,7 @@ function employeeFormModal(existingId){
   const chk = (id, label, checked) =>
     `<label class="chk-row"><input type="checkbox" id="${id}" ${checked?'checked':''}><span>${label}</span></label>`;
   return ()=>ovl(`
-    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.close()">×</button></div>
+    <div class="mhd"><div><h2 style="margin:0">${title}</h2></div><button class="x" onclick="app.dismiss()">×</button></div>
     <div class="mbd">
 
       <div class="sec" style="margin-top:0">Personal details</div>
@@ -1800,13 +1959,7 @@ function employeeFormModal(existingId){
           ＋ Add attachment(s)
           <input type="file" multiple accept="image/*,.pdf,.doc,.docx" onchange="app.uploadAttachments(event,'${existingId||''}')">
         </label>
-        ${(e?.attachments||[]).length?`<div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
-          ${(e.attachments||[]).map((f,i)=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px">
-            <span style="color:var(--green)">✓</span>
-            <span style="flex:1">${esc(f)}</span>
-            <button class="btn sm danger" onclick="app.removeAttachment('${existingId||''}',${i})">Remove</button>
-          </div>`).join('')}
-        </div>`:'<div class="muted" style="font-size:12px;margin-top:6px">No attachments yet.</div>'}
+        <div id="ef_attachments">${attachmentList(e)}</div>
       </div>
 
       <div class="sec">Account Details</div>
@@ -1825,7 +1978,7 @@ function employeeFormModal(existingId){
       </div>
 
       <div class="form-actions">
-        <button class="btn" onclick="app.close()">Cancel</button>
+        <button class="btn" onclick="app.dismiss()">Cancel</button>
         <button class="btn primary" onclick="app.saveEmployee('${existingId||''}')">Save</button>
       </div>
     </div>`, true);
@@ -1833,92 +1986,94 @@ function employeeFormModal(existingId){
 
 // ─── 10. APP ACTIONS ─────────────────────────────────────────────────────────
 
-function rateAmount(type, rate, hrs, days){
-  switch(type){
-    case 'daily':   return days*rate;
-    case 'weekly':  return rate;
-    case 'monthly': return rate*12/52; // shown as its weekly-equivalent
-    case 'fixed':   return rate;
-    default:        return hrs*days*rate; // hourly
-  }
-}
 function calcShiftProfit(){
   const t1=el('shf_start')?.value, t2=el('shf_end')?.value;
   const cr=parseFloat(el('shf_charge')?.value)||0, pr=parseFloat(el('shf_pay')?.value)||0;
   const crType=el('shf_chargetype')?.value||'hourly', prType=el('shf_paytype')?.value||'hourly';
   const hoursEl=el('shf_hours_summary');
   const hrs = (t1&&t2) ? timeDiffHrs(t1,t2) : 0;
-  if(hoursEl) hoursEl.textContent = (t1&&t2) ? `Start ${fmtT(t1)} – End ${fmtT(t2)} · ${hrs}h per shift` : 'Start–end hours shown here once times are set.';
+  if(hoursEl) hoursEl.textContent = (t1&&t2) ? `Start ${fmtT(t1)} – End ${fmtT(t2)} · ${fmtHrs(hrs)}h per shift` : 'Start–end hours shown here once times are set.';
   const bar=el('profitBar'); if(!bar) return;
   if(!t1||!t2||!cr) { bar.textContent='Fill in times and rates to see profit estimate.'; return; }
-  const activeDays=document.querySelectorAll('.day-btn.on').length||5;
-  const wkRev=rateAmount(crType,cr,hrs,activeDays);
-  const wkCostBase=rateAmount(prType,pr,hrs,activeDays);
-  const wkSuper=wkCostBase*SUPER;
-  const wkCost=wkCostBase+wkSuper;
-  const wkProfit=wkRev-wkCost;
-  bar.textContent=`Weekly: ${hrs*activeDays}h · Revenue ${money(wkRev)} · Cost ${money(wkCostBase)} + ${money(wkSuper)} super = ${money(wkCost)} · Profit ${money(wkProfit)}`;
+  const type=el('shf_type')?.value||'recurring', days=document.querySelectorAll('.day-btn.on').length;
+  const x=estimateShift({type, hours:hrs, days, staff:parseInt(el('shf_staffcount')?.value)||1, chargeType:crType, charge:cr, payType:prType, pay:pr});
+  bar.textContent=`${type==='oneoff'?'This job':'Weekly'}: ${fmtHrs(x.hours)}h · Revenue ${money(x.revenue)} · Cost ${money(x.wages)} + ${money(x.superAmt)} super · Profit ${money(x.profit)}`;
 }
 
-function toast(msg){
+function toast(msg, bad){
   const t=document.createElement('div');
   t.textContent=msg;
-  t.style.cssText='position:fixed;bottom:22px;right:22px;background:var(--brand);color:#fff;padding:11px 18px;border-radius:8px;font-size:14px;font-weight:500;z-index:999;box-shadow:0 4px 14px rgba(0,0,0,.2)';
+  t.setAttribute('role',bad?'alert':'status');
+  t.style.cssText='position:fixed;bottom:22px;right:22px;max-width:calc(100vw - 44px);background:'+(bad?'#b91c1c':'var(--brand)')+';color:#fff;padding:11px 18px;border-radius:8px;font-size:14px;font-weight:500;z-index:999;box-shadow:0 4px 14px rgba(0,0,0,.2)';
   document.body.appendChild(t);
-  setTimeout(()=>t.remove(),2400);
+  setTimeout(()=>t.remove(),bad?6000:2400);
 }
 
 const app = {
-  login(){
-    try {
-      const user = (el('loginUser')||{}).value.trim().toLowerCase();
-      const pass = (el('loginPass')||{}).value;
-      const acct = ACCOUNTS.find(a=>a.username===user && a.password===pass);
-      const errEl = el('loginErr');
-      if(!acct){
-        errEl.textContent='Incorrect username or password.';
-        errEl.style.display='block';
-        return;
-      }
-      errEl.style.display='none';
-      sessionStorage.setItem('cc_auth', JSON.stringify({username:acct.username, name:acct.name, role:acct.role}));
-      S.role = acct.role;
-      S.view = acct.role==='field' ? 'field' : acct.role==='supervisor' ? 'calendar' : 'dashboard';
-      if(acct.role==='supervisor' && !S.supEmp){
-        const firstSup = db.employees.find(e=>db.sites.some(s=>s.supervisor===e.id));
-        S.supEmp = firstSup ? firstSup.id : (db.employees[0]?.id||'');
-      }
-      render();
-    } catch(e) {
-      const errEl = el('loginErr');
-      if(errEl){ errEl.textContent='Error: '+e.message; errEl.style.display='block'; }
-      console.error('login error', e);
-    }
+  async login(){
+    const errEl=el('loginErr'), btn=el('loginBtn');
+    const show=m=>{ errEl.textContent=m; errEl.style.display=m?'block':'none'; };
+    show(''); btn.disabled=true; btn.textContent='Signing in…';
+    try{
+      const {error}=await _sb.auth.signInWithPassword({email:el('loginUser').value.trim(), password:el('loginPass').value});
+      if(error) throw /invalid login/i.test(error.message) ? new Error('Incorrect email or password.') : new Error(errorText(error).replace(' Your change was not saved.',''));
+      el('loginPass').value='';
+      await openSession();
+    }catch(e){ show(e.message); }
+    btn.disabled=false; btn.textContent='Sign in';
   },
-  logout(){
-    sessionStorage.removeItem('cc_auth');
-    render();
+  async forgotPassword(){
+    const email=el('loginUser').value.trim(), show=m=>{ el('loginErr').textContent=m; el('loginErr').style.display='block'; };
+    if(!email || badEmail(email)){ show('Type your email above, then choose "Forgot password?" again.'); el('loginUser').focus(); return; }
+    const {error}=await _sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+    if(error) console.error('password reset',error);
+    show('If this email has an account, a reset link is on its way. If nothing arrives, ask your manager.');
+  },
+  changePassword(fromEmail=false){ S.modal=()=>passwordModal(fromEmail); render(); },
+  async savePassword(fromEmail){
+    const now=el('pw_now')?.value, next=el('pw_new').value;
+    if(app.invalid([['pw_now',!fromEmail && !now,'Enter your current password.'],['pw_new',next.length<10,'Use at least 10 characters.'],
+      ['pw_new',next===now,'Choose a password that is different from the current one.'],['pw_again',next!==el('pw_again').value,'The two new passwords do not match.']])) return;
+    const ok=await attempt(async()=>{
+      if(!fromEmail){
+        const {data:{user}}=await _sb.auth.getUser(), {error}=await _sb.auth.signInWithPassword({email:user.email, password:now});
+        if(error) throw /invalid login/i.test(error.message) ? new Error('The current password is not right.') : error;
+      }
+      const {error}=await _sb.auth.updateUser({password:next});
+      if(error) throw error;
+      await _sb.auth.signOut({scope:'others'}); // other devices must sign in again
+    },'Password changed. Other devices were signed out.');
+    if(ok) app.close();
+  },
+  async logout(){
+    await _sb.auth.signOut({scope:'local'});
+    closeSession();
   },
 
-  go(v){ S.view=v; render(); },
+  toggleMenu(open=!el('appShell').classList.contains('menu-open')){
+    el('appShell').classList.toggle('menu-open',open);
+    el('menuBtn').setAttribute('aria-expanded',open);
+  },
+  go(v){ S.view=v; app.toggleMenu(false); render(); el('appMain').scrollTop=0; },
   close(){ S.modal=null; render(); },
+  // closing by hand: do not lose a half-filled form without asking
+  dismiss(){ if(!formEdited || confirm('Close without saving your changes?')) app.close(); },
   setRole(r){
+    if(auth?.role!=='manager') return;
+    app.toggleMenu(false);
     S.role=r;
     if(r==='field'){ S.view='field'; }
-    else if(r==='supervisor'){
-      S.view='calendar';
-      if(!S.supEmp){ const firstSup=db.employees.find(e=>db.sites.some(s=>s.supervisor===e.id)); S.supEmp=firstSup?firstSup.id:(db.employees[0]?.id||''); }
-    }
+    else if(r==='supervisor'){ S.view='calendar'; }
     else { S.view='dashboard'; }
     render();
   },
-  setFieldEmp(id){ S.fieldEmp=id; render(); },
+  setFieldEmp(id){ S.fieldEmp=id; app.toggleMenu(false); render(); },
   setCalView(v){ S.calView=v; render(); },
   setCalClient(v){ S.calClient=v; render(); },
   setAdhocView(v){ S.adhocView=v; render(); },
   updateSiteRateLabels(){
     const b=el('sf_billing')?.value;
-    const unit = b==='Daily' ? '/day' : b==='Fixed monthly' ? '/mo' : '/h';
+    const unit = siteUnit(b);
     if(el('sf_charge_unit')) el('sf_charge_unit').textContent=unit;
     if(el('sf_pay_unit'))    el('sf_pay_unit').textContent=unit;
   },
@@ -1928,6 +2083,7 @@ const app = {
     if(dr)  dr.style.display  = isOneOff ? 'none'  : 'block';
     if(dtr) dtr.style.display = isOneOff ? 'block' : 'none';
     if(sr)  sr.style.display  = isOneOff ? 'block' : 'none';
+    calcShiftProfit();
   },
   updateShiftWorkerInfo(){
     const info=el('shf_worker_info'); if(!info) return;
@@ -1937,39 +2093,45 @@ const app = {
   calNav(d){ S.calMonth=new Date(S.calMonth.getFullYear(), S.calMonth.getMonth()+d, 1); render(); },
   calToday(){ S.calMonth=new Date(NOW.getFullYear(),NOW.getMonth(),1); render(); },
   payNav(d){ S.payMonth=new Date(S.payMonth.getFullYear(), S.payMonth.getMonth()+d, 1); render(); },
+  // Prints one client's month on its own, with nothing about other clients
+  printClient(id){
+    const c=getClient(id), {lines,revenue}=planForClient(id,S.invMonth), gst=cents(revenue*GST);
+    el('printRoot').innerHTML=`<h1>${esc(c.name)}</h1><p>${esc(c.legal||'')}<br>${esc(c.address||'')}</p>
+      <p><b>CleanCops · Planned cleaning for ${monthName(S.invMonth)}</b></p>
+      <table><thead><tr><th>Site</th><th>Service</th><th>Visits</th><th>Hours</th><th>Rate</th><th>Amount</th></tr></thead>
+      <tbody>${lines.map(l=>`<tr><td>${esc(l.site?.name||'')}</td><td>${esc(l.shift.name)}</td><td class="num">${l.visits}</td><td class="num">${fmtHrs(l.hours)}</td><td class="num">$${l.shift.chargeRate}${rateUnitLabel(l.shift.chargeRateType)}</td><td class="num">${money(l.revenue)}</td></tr>`).join('')||'<tr><td colspan="6">No planned work this month.</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="5" class="num">Subtotal</td><td class="num">${money(revenue)}</td></tr><tr><td colspan="5" class="num">GST 10%</td><td class="num">${money(gst)}</td></tr><tr><td colspan="5" class="num"><b>Total</b></td><td class="num"><b>${money(revenue+gst)}</b></td></tr></tfoot></table>
+      <p>Estimate from the schedule. This is not a tax invoice.</p>`;
+    document.body.classList.add('print-one');
+    // phones return from print() before the page is copied, so tidy up only when printing has ended
+    window.addEventListener('afterprint',()=>{ document.body.classList.remove('print-one'); el('printRoot').innerHTML=''; },{once:true});
+    window.print();
+  },
   invNav(d){ S.invMonth=new Date(S.invMonth.getFullYear(), S.invMonth.getMonth()+d, 1); render(); },
   setInvView(v){ S.invView=v; render(); },
 
-  downloadEmpInvoice(empId, monthStr){
-    const inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-    if(!inv?.invoiceUrl){ toast('No invoice file uploaded yet.'); return; }
-    window.open(inv.invoiceUrl, '_blank');
-  },
+  downloadEmpInvoice(empId, monthStr){ openFile(db.empinvoices.find(i=>i.empId===empId && i.month===monthStr)?.invoicePath); },
+  openReceipt(jobId, i){ openFile(getJob(jobId)?.receipts?.[i]?.path); },
+  openAttachment(empId, i){ openFile(getEmployee(empId)?.attachments?.[i]?.path); },
+  openPassport(empId){ openFile(getEmployee(empId)?.passportPath); },
 
   openEmpInvoice(empId, yr, mo){ empInvoiceModal(empId, parseInt(yr), parseInt(mo)); },
 
-  saveInvAmount(empId, monthStr){
-    const val = document.getElementById('inv_amt_'+empId)?.value || '';
-    const inv = getOrCreateEmpInvoice(empId, monthStr);
-    inv.invoiceAmount = val;
-    if(val && inv.status==='pending') inv.status='submitted';
-    Store.save('empinvoices', db.empinvoices);
-    render();
+  async saveInvAmount(empId, monthStr){
+    const val = el('inv_amt_'+empId)?.value || '';
+    const patch = {invoiceAmount:val};
+    if(val && invStatusOf(empId,monthStr)==='pending') patch.status='submitted';
+    if(await attempt(()=>saveEmpInvoice(empId,monthStr,patch),'Amount saved.')) render();
   },
 
-  saveCashAdvance(empId, monthStr){
-    const inv = getOrCreateEmpInvoice(empId, monthStr);
-    inv.cashAdvance = document.getElementById('inv_adv_amt_'+empId)?.value || '';
-    inv.cashAdvanceDate = document.getElementById('inv_adv_date_'+empId)?.value || '';
-    Store.save('empinvoices', db.empinvoices);
-    toast('Cash advance saved.'); render();
+  async saveCashAdvance(empId, monthStr){
+    const patch = {cashAdvance:el('inv_adv_amt_'+empId)?.value||'', cashAdvanceDate:el('inv_adv_date_'+empId)?.value||''};
+    if(await attempt(()=>saveEmpInvoice(empId,monthStr,patch),'Cash advance saved.')) render();
   },
 
-  saveInvPayDate(empId, monthStr){
-    const inv = getOrCreateEmpInvoice(empId, monthStr);
-    inv.payDate = document.getElementById('inv_paydate_'+empId)?.value || '';
-    Store.save('empinvoices', db.empinvoices);
-    toast('Invoice pay date saved.'); render();
+  async saveInvPayDate(empId, monthStr){
+    const patch = {payDate:el('inv_paydate_'+empId)?.value||''};
+    if(await attempt(()=>saveEmpInvoice(empId,monthStr,patch),'Invoice pay date saved.')) render();
   },
 
   async uploadEmpInvoice(event, empId, monthStr){
@@ -1986,34 +2148,38 @@ const app = {
 
   async _uploadEmpInvoiceFile(file, empId, monthStr){
     toast('Uploading invoice...');
-    try {
-      const url = await sbUpload(`invoices/${empId}/${monthStr}/${file.name}`, file);
-      const inv = getOrCreateEmpInvoice(empId, monthStr);
-      inv.invoiceFile = file.name; inv.invoiceUrl = url;
-      inv.uploadedAt = new Date().toISOString();
-      if(inv.status==='pending') inv.status='submitted';
-      Store.save('empinvoices', db.empinvoices);
-      toast('Invoice uploaded: '+file.name); render();
-    } catch(e){ console.error(e); toast('Upload failed — check Storage bucket.'); }
+    const old = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr)?.invoicePath;
+    const ok = await attempt(async()=>{
+      const patch = {invoicePath:await sbUpload(`invoices/${empId}/${monthStr}`,file), invoiceFile:file.name, uploadedAt:new Date().toISOString()};
+      if(invStatusOf(empId,monthStr)==='pending') patch.status='submitted';
+      await saveEmpInvoice(empId,monthStr,patch);
+      await deleteFiles([old]);
+    },'Invoice uploaded: '+file.name);
+    if(ok) render();
   },
 
-  // Stub: reading amounts off the uploaded file automatically needs an OCR
-  // service wired up with an API key. Structured so that call can drop in here.
-  async autoExtractInvoice(empId, monthStr){
-    const inv = db.empinvoices.find(i=>i.empId===empId && i.month===monthStr);
-    if(!inv?.invoiceUrl){ toast('Upload an invoice file first.'); return; }
-    toast('Auto-extract needs an OCR service connected — not configured yet.');
-  },
-
-  setInvStatus(empId, monthStr, status){
-    const inv = getOrCreateEmpInvoice(empId, monthStr);
-    inv.status = status;
-    if(status==='paid' && !inv.payDate) inv.payDate = toDateStr(NOW);
-    Store.save('empinvoices', db.empinvoices);
-    render();
+  async setInvStatus(empId, monthStr, status){
+    const [y,m]=monthStr.split('-').map(Number), c=payrollCalc(getEmployee(empId),y,m-1), was=c.inv.status||'pending';
+    if(status===was && (status!=='approved' || c.locked)) return;
+    const patch = {status};
+    if(status==='approved' && !c.locked){
+      if(c.flags.length && !confirm(`${c.flags.length} job(s) have hours to check. Approve them as shown?`)) return;
+      const {inv,locked,later,monthStr:_,...figures}=c;
+      patch.snapshot = {...figures, approvedAt:new Date().toISOString(), approvedBy:auth.name};
+    }
+    if(status==='paid'){
+      if(!c.locked){ toast('Approve the month first.', true); return; }
+      if(!c.inv.payDate) patch.payDate = toDateStr(NOW);
+    }
+    if(LOCKED.includes(was) && !LOCKED.includes(status)){
+      if(!confirm('Reopen this month? The stored figures will be replaced by new calculations.')) return;
+      patch.snapshot = null;
+    }
+    if(await attempt(()=>saveEmpInvoice(empId,monthStr,patch),'Status saved.')) render();
   },
   week(d){ S.weekOff+=d; render(); },
-  filter(k,v){ S.filters[k]=v; render(); },
+  moreJobs(){ S.jobsShown+=50; render(); },
+  filter(k,v){ S.filters[k]=v; S.jobsShown=50; render(); },
   filterQ(v){
     S.filters.q=v;
     // re-render only the jobs list, preserving search input focus
@@ -2050,10 +2216,10 @@ const app = {
     app.refreshAbnStatus();
   },
 
-  openDay(y,m,d){ S.modal=dayModal(y,m,d); render(); },
+  openDay(y,m,d,view){ S.modal=dayModal(y,m,d,view); render(); },
 
   openEvent(shiftId, ds){
-    const j = getOrCreateJob(shiftId, ds);
+    const j = getOrDraftJob(shiftId, ds);
     S.modal = jobModalFor(j.id);
     render();
   },
@@ -2064,10 +2230,17 @@ const app = {
   openSite(id){ S.modal=siteDetailModal(id); render(); },
   openEmployee(id){ S.modal=employeeDetailModal(id); render(); },
 
+  // ── Form checks: shows the first problem and moves to that field ──
+  invalid(checks){
+    const bad=checks.find(([,failed])=>failed);
+    if(!bad) return false;
+    toast(bad[2], true); el(bad[0])?.focus();
+    return true;
+  },
   // ── Client CRUD ──
   newClient(){ S.modal=clientFormModal(null); render(); },
   editClient(id){ S.modal=clientFormModal(id); render(); },
-  saveClient(id){
+  async saveClient(id){
     const name=el('cf_name')?.value.trim();
     const c1name=el('cf_c1name')?.value.trim();
     const c1phone=el('cf_c1phone')?.value.trim();
@@ -2079,6 +2252,7 @@ const app = {
     if(!c1name)  { toast('Primary contact name is required.'); return; }
     if(!c1phone) { toast('Primary contact mobile is required.'); return; }
     if(!c1email) { toast('Primary contact email is required.'); return; }
+    if(app.invalid([['cf_c1email',badEmail(c1email),'The primary email is not valid.'],['cf_c2email',badEmail(c2email),'The secondary email is not valid.']])) return;
     // secondary contact is optional
     const data={
       name, legal:el('cf_legal')?.value.trim()||'',
@@ -2086,10 +2260,8 @@ const app = {
       c1name, c1phone, c1email,
       c2name, c2phone, c2email,
       contact:c1name, phone:c1phone, email:c1email,
-      status:'active',
     };
-    if(id){ Store.update('clients',id,data); toast('Client updated.'); }
-    else { Store.add('clients',{...data, id:uid(), since: new Date().getFullYear()+'-'+pad(new Date().getMonth()+1)}); toast('Client created!'); }
+    if(!await attempt(()=>id ? Store.update('clients',id,data) : Store.add('clients',{...data, id:uid(), since:toDateStr(new Date()).slice(0,7)}), id?'Client updated.':'Client created!')) return;
     S.modal=null; render();
   },
 
@@ -2097,9 +2269,13 @@ const app = {
   newSite(){ S.modal=siteFormModal(null,null); render(); },
   newSiteForClient(cid){ S.modal=siteFormModal(null,cid); render(); },
   editSite(id){ S.modal=siteFormModal(id,null); render(); },
-  saveSite(id){
+  async saveSite(id){
     const name=el('sf_name')?.value.trim();
     if(!name){ toast('Site name is required.'); return; }
+    if(!el('sf_client')?.value){ toast('Add a client before creating a site.'); return; }
+    if(app.invalid([['sf_address',!el('sf_address')?.value.trim(),'Site address is required.'],
+      ...['sf_budget','sf_charge','sf_pay'].map(k=>[k,Number(el(k)?.value)<0,'Amounts cannot be negative.']),
+      ['sf_daysweek',!!el('sf_daysweek')?.value && !(el('sf_daysweek').value>=1 && el('sf_daysweek').value<=7),'Days per week must be 1 to 7.']])) return;
     const data={
       name, clientId:el('sf_client')?.value||'',
       address:el('sf_address')?.value.trim()||'',
@@ -2111,10 +2287,8 @@ const app = {
       workPublicHolidays: el('sf_pubhol')?.value==='yes',
       supervisor:el('sf_sup')?.value||'',
       contractStart:el('sf_start')?.value||'',
-      status:'active', hue: Math.floor(Math.random()*360),
     };
-    if(id){ Store.update('sites',id,data); toast('Site updated.'); }
-    else { Store.add('sites',{...data, id:uid()}); toast('Site created!'); }
+    if(!await attempt(()=>id ? Store.update('sites',id,data) : Store.add('sites',{...data, id:uid(), hue:Math.floor(Math.random()*360)}), id?'Site updated.':'Site created!')) return;
     S.modal=null; render();
   },
 
@@ -2122,7 +2296,7 @@ const app = {
   newShift(){ S.modal=shiftFormModal(null,null); render(); },
   newShiftForSite(sid){ S.modal=shiftFormModal(null,sid); render(); },
   editShift(id){ S.modal=shiftFormModal(id,null); render(); },
-  saveShift(id){
+  async saveShift(id){
     const name=el('shf_name')?.value.trim();
     if(!name){ toast('Shift name is required.'); return; }
     const siteId=el('shf_site')?.value||'';
@@ -2131,6 +2305,9 @@ const app = {
     const scopeRaw=el('shf_scope')?.value||'';
     const scope=scopeRaw.split('\n').map(s=>s.trim()).filter(Boolean);
     const type=el('shf_type')?.value||'recurring';
+    if(type==='recurring' && !days.length){ toast('Choose at least one day of the week.'); return; }
+    if(app.invalid([['shf_charge',badRate('shf_charge'),'Enter a charge rate of 0 or more.'],['shf_pay',badRate('shf_pay'),'Enter a pay rate of 0 or more.']])) return;
+    if(el('shf_start')?.value===el('shf_end')?.value){ toast('Start and end time cannot be the same.'); return; }
     const data={
       name, siteId,
       type,
@@ -2148,17 +2325,19 @@ const app = {
       status:el('shf_status')?.value||'active',
       scope,
     };
-    if(id){ Store.update('shifts',id,data); toast('Shift updated.'); }
-    else { Store.add('shifts',{...data, id:uid()}); toast('Shift created!'); }
+    if(!await attempt(()=>id ? Store.update('shifts',id,data) : Store.add('shifts',{...data, id:uid()}), id?'Shift updated.':'Shift created!')) return;
     S.modal=null; render();
   },
 
   // ── Employee CRUD ──
   newEmployee(){ S.modal=employeeFormModal(null); render(); },
   editEmployee(id){ S.modal=employeeFormModal(id); render(); },
-  saveEmployee(id){
+  async saveEmployee(id){
     const name=el('ef_name')?.value.trim();
     if(!name){ toast('Full name is required.'); return; }
+    const abn=(el('ef_abn')?.value||'').replace(/\D/g,''), entity=el('ef_entity')?.value||'Sole trader';
+    if(app.invalid([['ef_email',badEmail(el('ef_email')?.value.trim()),'The email is not valid.'],['ef_pay',badRate('ef_pay'),'Enter a pay rate of 0 or more.'],
+      ['ef_abn',!!abn && !validateAbnAcn(entity,abn),`The ${abnAcnLabel(entity)} is not valid. Correct it or leave it empty.`]])) return;
     const data={
       name,
       preferred:el('ef_preferred')?.value.trim()||'',
@@ -2192,135 +2371,126 @@ const app = {
       bsb:el('ef_bsb')?.value.trim()||'',
       acctNo:el('ef_acctno')?.value.trim()||'',
       notes:el('ef_notes')?.value.trim()||'',
-      color: colorFor(name),
-      docs:[],
     };
-    if(id){ const existing=getEmployee(id); Store.update('employees',id,{...data, color:existing?.color||colorFor(name), docs:existing?.docs||[], passportFile:existing?.passportFile||'', attachments:existing?.attachments||[]}); toast('Subcontractor updated.'); }
-    else { Store.add('employees',{...data, id:uid(), passportFile:'', attachments:[]}); toast('Subcontractor created!'); }
+    if(!await attempt(()=>id ? Store.update('employees',id,data) : Store.add('employees',{...data, id:uid(), color:colorFor(name)}), id?'Subcontractor updated.':'Subcontractor created!')) return;
     S.modal=null; render();
   },
   async uploadPassport(event, empId){
     const file=event.target.files[0]; if(!file) return;
     if(!empId){ toast('Save the employee first.'); return; }
     toast('Uploading passport...');
-    try {
-      const url = await sbUpload(`employees/${empId}/passport/${file.name}`, file);
-      Store.update('employees',empId,{passportFile:file.name, passportUrl:url});
-      toast('Passport uploaded.'); render();
-    } catch(e){ console.error(e); toast('Upload failed — check Storage bucket.'); }
+    await attempt(async()=>{
+      const old=getEmployee(empId)?.passportPath;
+      await Store.update('employees',empId,{passportPath:await sbUpload(`employees/${empId}/passport`,file), passportFile:file.name});
+      await deleteFiles([old]);
+    },'Passport uploaded.');
   },
   async uploadAttachments(event, empId){
     if(!empId){ toast('Save the subcontractor first, then add attachments.'); return; }
     const files=[...event.target.files]; if(!files.length) return;
     toast(`Uploading ${files.length} file(s)...`);
-    const existing=getEmployee(empId);
-    const current=existing?.attachments||[];
-    try {
-      const newFiles = await Promise.all(files.map(f=>
-        sbUpload(`employees/${empId}/attachments/${Date.now()}_${f.name}`, f).then(url=>({name:f.name,url}))
-      ));
-      Store.update('employees',empId,{attachments:[...current,...newFiles]});
-      toast(`${files.length} attachment(s) uploaded.`);
-      S.modal=()=>employeeFormModal(empId)(); render();
-    } catch(e){ console.error(e); toast('Upload failed — check Storage bucket.'); }
+    await attempt(async()=>{
+      const added=await Promise.all(files.map(async f=>({name:f.name, path:await sbUpload(`employees/${empId}/attachments`,f)})));
+      return Store.update('employees',empId,{attachments:[...(getEmployee(empId)?.attachments||[]),...added]});
+    },`${files.length} attachment(s) uploaded.`);
+    app.redrawAttachments(empId);
   },
-  removeAttachment(empId, idx){
-    const existing=getEmployee(empId); if(!existing) return;
-    const attachments=(existing.attachments||[]).filter((_,i)=>i!==idx);
-    Store.update('employees',empId,{attachments});
-    toast('Attachment removed.');
-    S.modal=()=>employeeFormModal(empId)(); render();
+  async removeAttachment(empId, idx){
+    const all=getEmployee(empId)?.attachments||[];
+    if(!all[idx] || !confirm(`Remove ${all[idx].name}? The file will be deleted.`)) return;
+    await attempt(async()=>{
+      await Store.update('employees',empId,{attachments:all.filter((_,i)=>i!==idx)});
+      await deleteFiles([all[idx].path]);
+    },'Attachment removed.');
+    app.redrawAttachments(empId);
   },
+  // only the list changes, so the rest of the form keeps what was typed
+  redrawAttachments(empId){ if(el('ef_attachments')) el('ef_attachments').innerHTML=attachmentList(getEmployee(empId)); },
 
   // ── Delete ──
-  deleteItem(key, id){
+  async deleteItem(key, id){
     if(!confirm('Delete this item? This cannot be undone.')) return;
-    Store.remove(key, id);
-    toast('Deleted.');
-    render();
+    const e=key==='employees'?getEmployee(id):null, files=e?[e.passportPath,...(e.attachments||[]).map(f=>f.path)]:[];
+    if(await attempt(async()=>{ await Store.remove(key,id); await deleteFiles(files); },'Deleted.')) render();
   },
 
   // ── Job actions ──
-  startJob(id){
-    Store.update('jobs',id,{status:'in_progress', startedAt:new Date().toISOString()});
-    toast('Job started!'); S.modal=jobModalFor(id); render();
+  async changeJob(id, patch, msg){
+    await attempt(()=>Store.saveJob(id,patch), msg);
+    app.redrawJob(id); // after a refused change this puts the stored values back
   },
+  redrawJob(id){
+    if(S.modal?.jobId!==id){ if(!S.modal) render(); return; }
+    const typed=['jf_people','fbRating','fbComment'].map(k=>[k,el(k)?.value]); // not saved yet
+    S.modal=jobModalFor(id); render();
+    typed.forEach(([k,v])=>{ if(v!==undefined && el(k)) el(k).value=v; });
+  },
+  startJob(id){ return app.changeJob(id,{status:'in_progress'},'Job started!'); },
   completeJob(id){
-    const j=getJob(id);
-    if(j){
-      const updated=Store.update('jobs',id,{status:'completed', completedAt:new Date().toISOString(),
-        scope:j.scope.map(s=>({...s,done:true}))});
+    const j=getJob(id), left=j.scope.filter(s=>!s.done).length, patch={status:'completed'};
+    const gaps=[left&&`${left} task${left>1?'s are':' is'} not ticked`, !j.photos.some(p=>p.type==='after')&&'there is no after photo', !(j.clockIn&&j.clockOut)&&'clock in and out times are missing'].filter(Boolean);
+    if(gaps.length){
+      const why=prompt(`Before you finish: ${gaps.join(', ')}.\nTo complete the job anyway, type a short reason.`);
+      if(why===null) return;
+      if(!why.trim()){ toast('A reason is needed to complete this job.', true); return; }
+      patch.notes=[j.notes,`Completed with gaps (${gaps.join(', ')}). Reason: ${why.trim()}`].filter(Boolean).join('\n');
     }
-    toast('Job marked complete!'); S.modal=jobModalFor(id); render();
+    return app.changeJob(id,patch,'Job marked complete!');
   },
-  toggleScope(jobId, scopeId){
-    const j=getJob(jobId); if(!j) return;
-    const scope=j.scope.map(s=>s.id===scopeId?{...s,done:!s.done}:s);
-    Store.update('jobs',jobId,{scope});
-    S.modal=jobModalFor(jobId); render();
+  toggleScope(id, scopeId){ return app.changeJob(id,{scope:getJob(id).scope.map(s=>s.id===scopeId?{...s,done:!s.done}:s)}); },
+  addFeedback(id){
+    return app.changeJob(id,{feedback:{rating:parseInt(el('fbRating')?.value)||5, comment:el('fbComment')?.value.trim()||'', ts:new Date().toISOString()}},'Feedback saved!');
   },
-  addFeedback(jobId){
-    const r=parseInt(el('fbRating')?.value)||5;
-    const c=el('fbComment')?.value.trim()||'';
-    Store.update('jobs',jobId,{feedback:{rating:r,comment:c,ts:new Date().toISOString()}});
-    toast('Feedback saved!'); S.modal=jobModalFor(jobId); render();
-  },
-  saveJobField(jobId, field, value){
-    Store.update('jobs', jobId, {[field]: value});
-    S.modal=jobModalFor(jobId); render();
-  },
-  async onPhoto(event, type, jobId){
+  saveJobField(id, field, value){ return app.changeJob(id,{[field]:value}); },
+  async addJobFile(event, id, list, folder, extra, msg){
     const file=event.target.files[0]; if(!file) return;
-    toast('Uploading photo...');
-    try {
-      const url = await sbUpload(`jobs/${jobId}/photos/${type}_${Date.now()}_${file.name}`, file);
-      const j=getJob(jobId); if(!j) return;
-      const photos=[...(j.photos||[]),{type, url, name:file.name, ts:new Date().toLocaleTimeString()}];
-      Store.update('jobs',jobId,{photos});
-      toast(`${type==='before'?'Before':'After'} photo uploaded!`);
-      S.modal=jobModalFor(jobId); render();
-    } catch(e){ console.error(e); toast('Photo upload failed — check Storage bucket.'); }
+    toast('Uploading...');
+    await attempt(async()=>{
+      if(drafts[id]) await Store.saveJob(id,{}); // files can only be added to a stored job
+      const item={...extra, name:file.name, path:await sbUpload(`jobs/${id}/${folder}`,file), ts:new Date().toISOString()};
+      return Store.saveJob(id,{[list]:[...(getJob(id)[list]||[]),item]});
+    },msg);
+    app.redrawJob(id);
   },
-  async onReceipt(event, jobId){
-    const file=event.target.files[0]; if(!file) return;
-    toast('Uploading receipt...');
-    try {
-      const url = await sbUpload(`jobs/${jobId}/receipts/${Date.now()}_${file.name}`, file);
-      const j=getJob(jobId); if(!j) return;
-      const receipts=[...(j.receipts||[]),{name:file.name, url, ts:new Date().toLocaleTimeString()}];
-      Store.update('jobs',jobId,{receipts});
-      toast('Receipt uploaded: '+file.name);
-      S.modal=jobModalFor(jobId); render();
-    } catch(e){ console.error(e); toast('Receipt upload failed — check Storage bucket.'); }
-  },
+  onPhoto(event, type, id){ return app.addJobFile(event,id,'photos','photos',{type},`${type==='before'?'Before':'After'} photo uploaded!`); },
+  onReceipt(event, id){ return app.addJobFile(event,id,'receipts','receipts',{},'Receipt uploaded.'); },
 
   // ── Sick leave ──
-  markSick(id){
-    if(!confirm('Mark as sick and notify manager?')) return;
-    Store.update('employees',id,{status:'sick'});
-    toast('Marked as sick. Manager notified.'); render();
+  async markSick(id){
+    if(!confirm('Report sick? Your manager will see it in the app. Please also call them.')) return;
+    if(await attempt(()=>Store.update('employees',id,{status:'sick'}),'Reported sick. Please also call your manager.')) render();
   },
-  clearSick(id){
-    Store.update('employees',id,{status:'active'});
-    toast('Welcome back! Status set to active.'); render();
+  async clearSick(id){
+    if(await attempt(()=>Store.update('employees',id,{status:'active'}),'Welcome back! Status set to active.')) render();
   },
 
   // ── Public holiday / RDO leave on a shift instance ──
-  setLeaveType(shiftId, ds, type){
-    const j = getOrCreateJob(shiftId, ds);
-    Store.update('jobs', j.id, {leaveType: type||''});
-    toast(type ? (type==='rdo'?'Marked as RDO.':'Marked as public holiday.') : 'Leave cleared.');
+  async setLeaveType(shiftId, ds, type){
+    const j = getOrDraftJob(shiftId, ds);
+    await attempt(()=>Store.saveJob(j.id,{leaveType:type||''}), type ? (type==='rdo'?'Marked as RDO.':'Marked as public holiday.') : 'Leave cleared.');
     render();
   },
 
-  // ── Supervisor: reassign a shift's worker ──
-  reassignShift(shiftId, newEmpId){
-    if(!newEmpId) return;
-    Store.update('shifts', shiftId, {assignedTo:newEmpId});
-    toast('Shift reassigned.');
+  // ── Give one day of a shift to someone else ──
+  async coverShift(shiftId, ds, empId){
+    if(!empId) return;
+    const j=getOrDraftJob(shiftId, ds);
+    await attempt(async()=>{
+      if(drafts[j.id]) await Store.saveJob(j.id,{}); // stored first, because the database gives a new job to the shift's own worker
+      await Store.update('jobs',j.id,{assignedTo:empId});
+    },`${getEmployee(empId)?.name} will do this shift on ${fmtD(parseDate(ds))}.`);
     render();
   },
-  setSupEmp(id){ S.supEmp=id; render(); },
+  // ── Change a shift's worker from now on ──
+  async reassignShift(shiftId, newEmpId){
+    if(!newEmpId) return;
+    await attempt(async()=>{
+      await Store.update('shifts',shiftId,{assignedTo:newEmpId});
+      await loadTable('jobs'); // the database moves unstarted jobs to the new worker
+    },'Shift reassigned.');
+    render();
+  },
+  setSupEmp(id){ S.supEmp=id; app.toggleMenu(false); render(); },
 };
 
 // expose calcShiftProfit globally (called from oninput)
@@ -2330,46 +2500,107 @@ window.app = app;
 
 // ─── 11. INIT ────────────────────────────────────────────────────────────────
 
-async function initApp(){
-  document.getElementById('loginScreen').style.display='none';
-  document.getElementById('appShell').style.display='none';
-  document.body.insertAdjacentHTML('beforeend',
-    '<div id="loadingScreen" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f8fafc;z-index:999;gap:16px">' +
-    '<div style="font-size:28px;font-weight:800;color:#0d9488">CleanCops</div>' +
-    '<div style="font-size:13px;color:#64748b">Loading data...</div>' +
-    '<div style="width:40px;height:4px;background:#e2e8f0;border-radius:4px;overflow:hidden"><div style="width:40%;height:100%;background:#0d9488;animation:ldpulse 1s infinite alternate"></div></div>' +
-    '</div>' +
-    '<style>@keyframes ldpulse{from{transform:translateX(0)}to{transform:translateX(150%)}}</style>'
-  );
+let channel=null;
 
-  // Load all tables from Supabase
-  const TABLES = ['clients','sites','employees','shifts','jobs','empinvoices'];
-  try {
-    await Promise.all(TABLES.map(async t=>{
-      const {data, error} = await _sb.from(t).select('*');
-      if(error) console.error('load',t,error);
-      else db[t] = data || [];
-    }));
-  } catch(e){
-    console.error('Supabase load error:', e);
+// Loads the person's role and data. The role always comes from the database, never from the browser.
+async function openSession(){
+  const {data:{session}}=await _sb.auth.getSession();
+  if(!session){ closeSession(); return; }
+  try{
+    const {data:p,error}=await _sb.from('profiles').select('role,employeeId,active').eq('id',session.user.id).maybeSingle();
+    if(error) throw error;
+    if(!p?.active){
+      await _sb.auth.signOut({scope:'local'});
+      throw new Error('This account has no access yet. Please ask your manager.');
+    }
+    await Promise.all(TABLES.map(loadTable));
+    loadDB();
+    auth={id:session.user.id, role:p.role, employeeId:p.employeeId||'', name:getEmployee(p.employeeId)?.name||session.user.email};
+  }catch(e){
+    console.error(e); closeSession();
+    throw e.code||/fetch|network/i.test(e.message) ? new Error('Could not load your data. Check your connection and try again.') : e;
   }
-
-  loadDB();
-  document.getElementById('loadingScreen')?.remove();
+  S.role=auth.role; S.view='dashboard'; S.modal=null;
   render();
+  listen();
+}
+function closeSession(){
+  auth=null; S.modal=null;
+  app.toggleMenu(false);
+  if(channel){ _sb.removeChannel(channel); channel=null; }
+  [db,drafts,signed].forEach(o=>Object.keys(o).forEach(k=>delete o[k]));
+  loadDB();
+  el('root').innerHTML=''; el('modalRoot').innerHTML='';
+  render();
+}
 
-  document.querySelectorAll('#roleSeg button').forEach(b=>{
-    b.addEventListener('click', ()=>app.setRole(b.dataset.role));
+// Live updates. An open form is never redrawn, so typing is not lost; the page catches up on closing.
+function redrawQuietly(){
+  if(!auth || S.modal || saving) return; // an open window is redrawn when it closes
+  const f=document.activeElement, id=f?.id, pos=f?.selectionStart;
+  render();
+  if(id && el(id)!==f){ el(id)?.focus(); try{ el(id)?.setSelectionRange(pos,pos); }catch{ /* not a text box */ } }
+}
+function listen(){
+  const waiting={}, timers={};
+  let joined=false;
+  if(channel) _sb.removeChannel(channel);
+  channel=_sb.channel('live');
+  TABLES.forEach(t=>channel.on('postgres_changes',{event:'*',schema:'public',table:t},ev=>{
+    const id=ev.new?.id||ev.old?.id;
+    if(id) (waiting[t]||=new Set()).add(id);
+    clearTimeout(timers[t]);
+    timers[t]=setTimeout(async()=>{
+      const ids=[...(waiting[t]||[])];
+      delete waiting[t];
+      if(!auth) return;
+      try{ await (ids.length && ids.length<=50 ? loadRows(t,ids) : loadTable(t)); }
+      catch(e){ console.error('live update',t,e); return; }
+      redrawQuietly();
+    },400);
+  }));
+  channel.subscribe(async status=>{
+    if(status!=='SUBSCRIBED') return;
+    // after a lost connection, fetch whatever was missed
+    if(joined && auth){
+      try{ await Promise.all(TABLES.map(loadTable)); redrawQuietly(); }catch(e){ console.error('reload after reconnect',e); }
+    }
+    joined=true;
   });
-
-  // Real-time sync via Supabase channels
-  TABLES.forEach(t=>{
-    _sb.channel(t)
-      .on('postgres_changes', {event:'*', schema:'public', table:t}, ()=>{
-        _sb.from(t).select('*').then(({data})=>{ if(data){ db[t]=data; render(); } });
-      })
-      .subscribe();
+}
+async function initApp(){
+  loadDB();
+  document.addEventListener('focusin',e=>{ lastFocus=focusKey(e.target)||lastFocus; });
+  el('modalRoot').addEventListener('input',e=>{ if(/^(cf|sf|shf|ef)_/.test(e.target.id)) formEdited=true; });
+  document.addEventListener('keydown',e=>{
+    const t=e.target;
+    if(e.key==='Escape'){ if(S.modal && !saving) app.dismiss(); else app.toggleMenu(false); }
+    // rows, calendar days, cards and tick boxes work like buttons
+    else if((e.key==='Enter'||e.key===' ') && t.matches?.('[onclick]:not(button,a,input,select,label)')){ e.preventDefault(); t.click(); }
+    else if(e.key==='Tab' && S.modal){
+      const stops=[...el('modalRoot').querySelectorAll('a[href],button,input,select,textarea,[tabindex="0"]')].filter(n=>!n.disabled && n.offsetParent);
+      const edge=e.shiftKey?stops[0]:stops.at(-1);
+      if(stops.length && (t===edge || !el('modalRoot').contains(t) || e.shiftKey && t.classList.contains('modal'))){ e.preventDefault(); (e.shiftKey?stops.at(-1):stops[0]).focus(); }
+    }
   });
+  // keeps "today" and overdue shifts right on a screen that stays open
+  setInterval(()=>{ if(!document.activeElement?.matches('input,select,textarea')) redrawQuietly(); },5*60*1000);
+  document.querySelectorAll('#roleSeg button').forEach(b=>b.addEventListener('click',()=>app.setRole(b.dataset.role)));
+  let recovering=false;
+  _sb.auth.onAuthStateChange(ev=>{
+    // arrived from a password reset email
+    if(ev==='PASSWORD_RECOVERY'){ recovering=true; if(auth) app.changePassword(true); }
+    // also fires when another tab signs out, so check that this tab really has no session
+    if(ev==='SIGNED_OUT') setTimeout(async()=>{
+      const {data}=await _sb.auth.getSession();
+      if(!data.session && auth) closeSession();
+    });
+  });
+  el('loginScreen').style.display='none';
+  el('loadingScreen').style.display='flex';
+  try{ await openSession(); if(recovering && auth) app.changePassword(true); }
+  catch(e){ el('loginErr').textContent=e.message; el('loginErr').style.display='block'; }
+  el('loadingScreen').style.display='none';
 }
 
 document.addEventListener('DOMContentLoaded', initApp);

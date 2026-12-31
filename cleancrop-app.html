@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Limits where this page can load code from and send data to. Change the database address here and in app.js together. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://okxktwpktmlloaelueac.supabase.co; connect-src https://okxktwpktmlloaelueac.supabase.co wss://okxktwpktmlloaelueac.supabase.co; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>CleanCops</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,28 +16,33 @@
     <div class="login-card">
       <div class="login-logo">CleanCops</div>
       <div class="login-sub">Management System</div>
-      <div id="loginErr" class="login-err" style="display:none"></div>
+      <div id="loginErr" class="login-err" role="alert" style="display:none"></div>
       <div class="field" style="margin-bottom:12px">
-        <label>Username</label>
-        <input class="input" id="loginUser" placeholder="e.g. admin" autocomplete="username"
+        <label for="loginUser">Email</label>
+        <input class="input" type="email" id="loginUser" placeholder="you@example.com" autocomplete="username"
                onkeydown="if(event.key==='Enter')app.login()">
       </div>
       <div class="field" style="margin-bottom:20px">
-        <label>Password</label>
+        <label for="loginPass">Password</label>
         <input class="input" type="password" id="loginPass" placeholder="Password" autocomplete="current-password"
                onkeydown="if(event.key==='Enter')app.login()">
       </div>
-      <button class="btn primary block" onclick="app.login()">Sign in</button>
-      <div class="login-hint">
-        Manager: <strong>admin</strong> / cleancops &nbsp;·&nbsp;
-        Field: <strong>worker</strong> / cleancops &nbsp;·&nbsp;
-        Supervisor: <strong>supervisor</strong> / cleancops
-      </div>
+      <button class="btn primary block" id="loginBtn" onclick="app.login()">Sign in</button>
+      <button class="btn block" style="margin-top:8px;border:none" onclick="app.forgotPassword()">Forgot password?</button>
     </div>
   </div>
 
+  <div id="loadingScreen" role="status" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#f8fafc;color:#475569;z-index:999">Loading CleanCops…</div>
+
   <!-- App shell -->
   <div id="appShell" style="display:none">
+
+    <!-- Small screens: top bar with a button that opens the menu -->
+    <header id="topbar" class="no-print">
+      <button id="menuBtn" type="button" aria-label="Menu" aria-controls="sidebar" aria-expanded="false" onclick="app.toggleMenu()">☰</button>
+      <span class="sb-title">CleanCops</span>
+    </header>
+    <div id="menuShade" onclick="app.toggleMenu(false)"></div>
 
     <aside id="sidebar">
       <div class="sb-logo">
@@ -55,6 +63,7 @@
         </div>
         <div id="userPick" style="display:none;margin-top:10px"></div>
         <div id="sbUser"></div>
+        <button class="btn sm block" style="margin-top:10px" onclick="app.changePassword()">Change password</button>
         <button class="btn danger sm block sb-logout" onclick="app.logout()">Sign out</button>
       </div>
     </aside>
@@ -66,8 +75,10 @@
   </div>
 
   <div id="modalRoot"></div>
+  <div id="printRoot"></div>
   <!-- Supabase SDK -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js" integrity="sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p" crossorigin="anonymous"></script>
+  <script src="calc.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
