@@ -1,15 +1,15 @@
 /* CleanCops — full stylesheet */
 :root {
-  --brand:    #0d9488;  --brand-d:  #0f766e;  --brand-l:  #f0fdfa;
-  --red:      #dc2626;  --redbg:    #fef2f2;
-  --amber:    #d97706;  --amberbg:  #fffbeb;
-  --green:    #16a34a;  --greenbg:  #f0fdf4;
+  --brand:    #0f766e;  --brand-d:  #115e59;  --brand-l:  #f0fdfa;
+  --red:      #b91c1c;  --redbg:    #fef2f2;
+  --amber:    #b45309;  --amberbg:  #fffbeb;
+  --green:    #15803d;  --greenbg:  #f0fdf4;
   --blue:     #2563eb;  --bluebg:   #eff6ff;
   --purple:   #7c3aed;  --purplebg: #f5f3ff;
   --slate:    #475569;  --slatebg:  #f8fafc;
   --bg:       #f1f5f9;  --card:     #ffffff;
   --border:   #e2e8f0;  --text:     #0f172a;
-  --muted-c:  #64748b;  --radius:   10px;
+  --muted-c:  #566275;  --radius:   10px;
   --shadow:   0 1px 3px rgba(0,0,0,.07),0 1px 2px rgba(0,0,0,.04);
 }
 *{box-sizing:border-box;margin:0;padding:0;}
@@ -40,12 +40,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-seri
 #mnav button .nav-icon{width:18px;height:18px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
 .sb-bottom{padding:12px 12px 16px;border-top:1px solid var(--border);margin-top:auto;}
 .sb-seg{width:100%;}
-.sb-seg button{flex:1;padding:6px 8px;font-size:12.5px;}
+#roleSeg button{flex:1 1 auto;padding:6px 4px;font-size:12px;}
 .sb-logout{margin-top:10px;font-size:12.5px;}
 #sbUser{display:flex;align-items:center;gap:8px;padding:8px 4px 4px;font-size:13px;}
 #sbUser .avatar{flex-shrink:0;}
-#sbUser .sb-name{font-weight:600;font-size:13px;line-height:1.2;}
+#sbUser>div{min-width:0;}
+#sbUser .sb-name{overflow-wrap:anywhere;font-weight:600;font-size:13px;line-height:1.2;}
 #sbUser .sb-role{font-size:11.5px;color:var(--muted-c);}
+#userPick label{display:block;font-size:11.5px;color:var(--muted-c);margin-bottom:4px;}
 #userPick select{width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12.5px;font-family:inherit;background:#fff;outline:none;}
 
 /* ── Main area ── */
@@ -150,11 +152,11 @@ tr.clk:hover td{background:#f8fafc;}
 .cal-view-sel:focus{box-shadow:0 0 0 3px rgba(13,148,136,.12);}
 
 /* ── Calendar ── */
-.cal{display:grid;grid-template-columns:repeat(7,1fr);border-top:1px solid var(--border);border-left:1px solid var(--border);}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--border);border-left:1px solid var(--border);}
 .dow{text-align:center;padding:7px 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--muted-c);background:var(--slatebg);border-right:1px solid var(--border);border-bottom:1px solid var(--border);}
 .cal-cell{border-right:1px solid var(--border);border-bottom:1px solid var(--border);padding:5px 6px;min-height:90px;transition:background .1s;}
-.cal-cell.other{background:#f8fafc;}
-.cal-cell.other .cal-date{color:#cbd5e1;}
+.cal-cell.other{background:var(--slatebg);color:var(--muted-c);}
+.cal-cell.other .cal-date{color:var(--muted-c);font-weight:400;}
 .cal-cell.today{background:#f0fdfa;}
 .cal-cell.today .today-num{background:var(--brand);color:#fff;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;}
 .cal-cell.has{cursor:pointer;}
@@ -200,7 +202,8 @@ dl.kv dd{font-weight:500;}
 .uploader{display:flex;align-items:center;justify-content:center;padding:9px;border:1.5px dashed var(--border);border-radius:7px;cursor:pointer;font-size:13px;font-weight:500;color:var(--brand);transition:all .15s;text-align:center;}
 .uploader:hover{border-color:var(--brand);background:var(--brand-l);}
 .uploader.dropzone.over{border-color:var(--brand);background:var(--brand-l);box-shadow:0 0 0 3px rgba(13,148,136,.15);}
-.uploader input{display:none;}
+.uploader input{position:absolute;opacity:0;width:1px;height:1px;}
+.uploader:focus-within{outline:3px solid var(--brand);outline-offset:2px;}
 
 /* ── Checkbox group ── */
 .chk-group{display:flex;flex-direction:column;gap:10px;margin-bottom:14px;}
@@ -231,12 +234,12 @@ b{font-weight:600;}
 /* ── Phone / Field view ── */
 .phone{max-width:390px;margin:16px auto;}
 .ptop{background:var(--brand);color:#fff;border-radius:14px;padding:20px;margin-bottom:14px;}
-.hi{font-size:14px;opacity:.85;}
+.hi{font-size:14px;}
 .nm{font-size:24px;font-weight:800;margin:4px 0 14px;}
 .pstat{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
-.pstat .b{background:rgba(255,255,255,.15);border-radius:8px;padding:10px;text-align:center;}
+.pstat .b{background:rgba(0,0,0,.18);border-radius:8px;padding:10px;text-align:center;}
 .pstat .v{font-size:20px;font-weight:700;}
-.pstat .l{font-size:11px;opacity:.85;margin-top:1px;}
+.pstat .l{font-size:11px;margin-top:1px;}
 .pbody{display:flex;flex-direction:column;gap:10px;}
 .daygroup{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted-c);padding:6px 0 2px;border-top:1px solid var(--border);margin-top:4px;}
 .jobcard{background:#fff;border:1px solid var(--border);border-radius:10px;padding:13px;box-shadow:var(--shadow);cursor:pointer;transition:all .15s;}
@@ -247,10 +250,90 @@ b{font-weight:600;}
 .payslip-card{background:var(--brand-l);border:1px solid #99f6e4;border-radius:10px;padding:13px;cursor:pointer;}
 .sick-banner{background:var(--purplebg);border:1px solid #ddd6fe;border-radius:8px;padding:11px 14px;font-size:13px;color:var(--purple);display:flex;align-items:center;gap:8px;}
 
+/* ── Small screens ── */
+#topbar,#menuShade{display:none;}
+
+@media(max-width:900px){
+  /* the menu slides in over the page, so content gets the full width */
+  #appShell{flex-direction:column;height:100dvh;}
+  #topbar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#fff;border-bottom:1px solid var(--border);flex-shrink:0;}
+  #menuBtn{width:44px;height:44px;border:none;background:none;font-size:22px;line-height:1;cursor:pointer;color:var(--text);border-radius:8px;}
+  #sidebar{position:fixed;inset:0 auto 0 0;z-index:90;width:min(280px,85vw);height:100dvh;visibility:hidden;transform:translateX(-100%);transition:transform .2s,visibility .2s;}
+  .menu-open #sidebar{visibility:visible;transform:none;}
+  .menu-open #menuShade{display:block;position:fixed;inset:0;z-index:80;background:rgba(15,23,42,.45);}
+  #appMain{min-height:0;}
+  .modal{max-height:92dvh;}
+
+  /* comfortable to tap; 16px text stops iPhones zooming in on a field */
+  .input,.filters input,.filters select,.cal-view-sel,#userPick select{font-size:16px;min-height:44px;}
+  #mnav button,#roleSeg button,.btn,.uploader{min-height:44px;}
+  .btn.sm,.seg button{min-height:40px;}
+  .x{width:44px;height:44px;margin:-10px -12px 0 0;}
+  .chk{width:28px;height:28px;}
+  .chk-row{min-height:44px;}
+  .chk-row input[type=checkbox],.mbd input[type=checkbox]{width:24px;height:24px;}
+  .day-btn{width:42px;height:42px;}
+}
+@media(prefers-reduced-motion:reduce){#sidebar{transition:none!important;}}
+
+@media(max-width:700px){
+  .wrap{padding:14px 12px 32px;}
+  .phone{margin:0 auto;}
+  .calhead .spacer{display:none;}
+  .cal-view-sel{max-width:100%;}
+  .filters input,.filters select{flex:1 1 140px;min-width:0;max-width:100%;}
+  .mhd{padding:14px 14px 10px;flex-wrap:wrap;}
+  .mhd>div:first-child{min-width:0;}
+  .mbd{padding:14px;}
+  .modal dl.kv{grid-template-columns:minmax(0,max-content) minmax(0,1fr);}
+  .modal dd,.t,.jt,.jl{overflow-wrap:anywhere;}
+  .truncate{white-space:normal;}
+  .overlay{padding:8px;}
+  .photo{width:calc(50% - 5px);}
+
+  /* calendar: dots instead of names, tap a day for the list */
+  .cal-cell{padding:4px 3px;min-height:62px;overflow:hidden;}
+  .cal-date{flex-wrap:wrap;gap:1px;}
+  .cal-cell .cal-chip{display:inline-flex;width:auto;padding:2px;background:none;}
+  .cal-cell .cal-chip span:not(.cd){display:none;}
+  .cal-more{padding:0;}
+  .dow{padding:7px 0;letter-spacing:0;}
+
+  /* tables become a list of cards; bindAll() copies each column title into data-l */
+  .tbl-wrap{overflow:visible;}
+  .tbl-wrap table,.tbl-wrap tbody,.tbl-wrap tfoot,.tbl-wrap tr{display:block;}
+  .tbl-wrap thead{display:none;}
+  .tbl-wrap tr{padding:10px 14px;border-bottom:1px solid var(--border);}
+  .tbl-wrap tr:last-child{border-bottom:none;}
+  .tbl-wrap td{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:4px 0;border:none;text-align:right!important;overflow-wrap:anywhere;}
+  .tbl-wrap td[data-l]::before{content:attr(data-l);color:var(--muted-c);font-size:12px;font-weight:600;margin-right:auto;}
+  .tbl-wrap td:first-child{justify-content:flex-start;text-align:left!important;}
+  .tbl-wrap td:first-child::before{content:none;}
+  .tbl-wrap td.empty{justify-content:center;}
+  .tbl-wrap td:empty{display:none;}
+}
+
 /* ── Print ── */
+#printRoot{display:none;}
 @media print{
-  .no-print{display:none!important;}
+  .no-print,#sidebar,#topbar,#menuShade{display:none!important;}
+  /* the app scrolls inside a fixed frame, which would cut the paper copy to one page */
+  html,body,#appShell,#appMain{display:block!important;height:auto!important;min-height:0!important;overflow:visible!important;}
   body{background:#fff;}
   .wrap{padding:0;}
-  .card{box-shadow:none;}
+  .card{box-shadow:none;overflow:visible;}
+  .tbl-wrap{overflow:visible;}
+  tr{break-inside:avoid;}
+  body.print-one #appShell,body.print-one #modalRoot{display:none!important;}
+  body.print-one #printRoot{display:block;font-size:13px;}
+  #printRoot h1{font-size:22px;} #printRoot p{margin:10px 0;} #printRoot table{width:100%;}
+  #printRoot td.num{text-align:right;}
 }
+
+/* ── Text for screen readers only ── */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+
+/* ── Keyboard use ── */
+:focus-visible{outline:3px solid var(--brand);outline-offset:2px;}
+.modal:focus{outline:none;}
+tr:focus-visible{outline-offset:-3px;}
